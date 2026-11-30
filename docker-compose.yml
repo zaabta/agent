@@ -146,3 +146,10 @@ secrets:
     environment: DTOS_NPM_TOKEN
   dtos_npm_email:
     environment: DTOS_NPM_EMAIL
+
+networks:
+  default:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.250.211.0/24
