@@ -7,6 +7,7 @@ import {
   type AvailableUserConnection,
   type UserConnectionStatus,
 } from "../../lib/api/client";
+import { appConfig } from "../../lib/config/brand";
 import { useAuth } from "../../lib/auth/AuthProvider";
 import "./CustomTools.css";
 
@@ -17,7 +18,7 @@ function message(error: unknown) {
     if (error.status === 403) return "You do not have permission to connect this integration.";
     if (error.status === 429) return "Too many connection attempts. Wait a moment before trying again.";
     if (error.status === 503 || (error.status != null && error.status >= 500)) return "Atomic is temporarily unavailable. Try again later.";
-    if (error.status === 401) return "Your SitePilot session expired. Sign in again and retry.";
+    if (error.status === 401) return `Your ${appConfig.name} session expired. Sign in again and retry.`;
   }
   if (error instanceof TypeError || (error instanceof ApiError && !error.status))
     return "Could not reach the service. Check your connection and try again.";

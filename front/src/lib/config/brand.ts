@@ -1,5 +1,5 @@
 export const appConfig = {
-  name: import.meta.env.VITE_APP_NAME || 'SitePilot AI',
+  name: import.meta.env.VITE_APP_NAME || 'ICN AI',
 
   apiBaseUrl:
     import.meta.env.VITE_API_BASE_URL?.trim().replace(/\/$/, '') ||

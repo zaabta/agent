@@ -9,6 +9,7 @@ import {
   Users,
 } from "lucide-react";
 import { api, ApiError } from "../../lib/api/client";
+import { appConfig } from "../../lib/config/brand";
 import type { AssignableTenantRole, TenantMember } from "../../lib/api/schemas";
 import { useAuth } from "../../lib/auth/AuthProvider";
 import { canViewWorkerMonitoring } from "../../lib/auth/authorization";
@@ -102,7 +103,7 @@ export function UserManagement() {
             <h3>
               <Plus size={17} /> Add a user
             </h3>
-            <p>The person must already have a SitePilot account.</p>
+            <p>The person must already have an {appConfig.name} account.</p>
           </div>
         </div>
         <form className="user-add-form" onSubmit={submit}>

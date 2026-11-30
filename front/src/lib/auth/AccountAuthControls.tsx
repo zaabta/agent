@@ -7,6 +7,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { useAuth } from "./AuthProvider";
+import { appConfig } from "../config/brand";
 
 export default function DevelopmentAuthControls() {
   const auth = useAuth();
@@ -51,7 +52,7 @@ export default function DevelopmentAuthControls() {
             <span className="auth-dialog-mark">
               <ShieldCheck size={20} />
             </span>
-            <div className="eyebrow">SITEPILOT ACCOUNT</div>
+            <div className="eyebrow">{appConfig.name.toUpperCase()} ACCOUNT</div>
             <h2>{registering ? "Create account" : "Sign in"}</h2>
             <form onSubmit={(event) => void submit(event)}>
               <label htmlFor="sitepilot-email">Email</label>

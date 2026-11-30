@@ -85,6 +85,7 @@ import { appConfig } from "./lib/config/brand";
 import { useAuth } from "./lib/auth/AuthProvider";
 import { canViewWorkerMonitoring } from "./lib/auth/authorization";
 import { DocumentUpload } from "./features/documents/DocumentUpload";
+import { BrandLogo } from "./components/BrandLogo";
 import { DocumentVersionPanel } from "./features/documents/DocumentVersionPanel";
 import { DocumentFormatIcon } from "./features/documents/DocumentFormatIcon";
 import { AgentCitations } from "./features/agent/AgentCitations";
@@ -188,13 +189,7 @@ function SignInPage() {
         <section className="signin-promo welcome-card">
           <div className="signin-promo-copy">
             <Link className="brand signin-brand" to="/">
-              <span className="brand-mark">
-                <Sparkles size={18} />
-              </span>
-              <span className="brand-name">
-                {appConfig.name}
-                <small>Workspace</small>
-              </span>
+              <BrandLogo variant="wordmark" className="signin-logo" />
             </Link>
             <span className="welcome-label">
               <Sparkles size={14} /> YOUR DOCUMENT AI WORKSPACE
@@ -321,12 +316,12 @@ function SignInPage() {
             <span className="auth-dialog-mark">
               <ShieldCheck size={20} />
             </span>
-            <div className="eyebrow">SITEPILOT ACCOUNT</div>
+            <div className="eyebrow">{appConfig.name.toUpperCase()} ACCOUNT</div>
             <h2>{registering ? "Create your account" : "Welcome back"}</h2>
             <p>
               {registering
                 ? "Create an account to start using your workspace."
-                : "Sign in to continue to your SitePilot workspace."}
+                : `Sign in to continue to your ${appConfig.name} workspace.`}
             </p>
           </div>
           <form onSubmit={(event) => void submit(event)}>
@@ -493,7 +488,7 @@ function Shell() {
   if (auth.restoringSession)
     return (
       <div className="signin-loading">
-        <LoaderCircle className="spin" size={20} /> Checking your SitePilot
+        <LoaderCircle className="spin" size={20} /> Checking {appConfig.name}
         session…
       </div>
     );
@@ -527,7 +522,7 @@ function Shell() {
       >
         <Link className="brand" to="/">
           <span className="brand-mark">
-            <Sparkles size={18} />
+            <BrandLogo />
           </span>
           <span className="brand-name">
             {appConfig.name}
@@ -610,6 +605,9 @@ function Shell() {
           >
             <Menu size={19} />
           </button>
+          <Link className="header-brand" to="/" aria-label={appConfig.name}>
+            <BrandLogo className="header-brand-logo" />
+          </Link>
           <button
             className="icon-button collapse-button"
             aria-label="Toggle sidebar"
@@ -1092,7 +1090,7 @@ function Overview() {
           <div>
             <span className="eyebrow">CONNECTION</span>
             <h3>Backend status</h3>
-            <p>SitePilot services available to this workspace</p>
+            <p>{appConfig.name} services available to this workspace</p>
           </div>
           <Globe2 size={18} className="muted-icon" />
         </div>
@@ -1101,7 +1099,7 @@ function Overview() {
             className={`status-dot ${healthQuery.isSuccess ? "online" : healthQuery.isError ? "offline" : ""}`}
           />
           <span>
-            <b>SitePilot API</b>
+            <b>{appConfig.name} API</b>
             <small>
               {healthQuery.isSuccess
                 ? "Health endpoint responding"
@@ -1130,7 +1128,7 @@ function Overview() {
           Open AI Agent <ArrowUpRight size={13} />
         </Link>
         <span className="footer-right">
-          SitePilot AI <span>·</span> Workspace
+          {appConfig.name} <span>·</span> Workspace
         </span>
       </div>
     </>
@@ -2008,7 +2006,7 @@ function Agent() {
                       ) : (
                         <>
                           <div className="chat-message-heading">
-                            <small>SITEPILOT</small>
+                            <small>{appConfig.name.toUpperCase()}</small>
                           </div>
                           {m.status === "processing" ? (
                             <div
@@ -2096,7 +2094,7 @@ function Agent() {
                         data-turn-id={activeTurnId || undefined}
                       >
                         <div className="chat-message-heading">
-                          <small>SITEPILOT</small>
+                          <small>{appConfig.name.toUpperCase()}</small>
                         </div>
                         {streaming && !streamFinalized && (
                           <small className="agent-live-status" role="status">

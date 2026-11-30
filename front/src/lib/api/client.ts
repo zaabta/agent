@@ -192,7 +192,7 @@ function parseCreated(value: unknown): CreatedJob {
   const parsed = uploadResponseSchema.safeParse(value);
   if (!parsed.success)
     throw new ApiError(
-      "Upload response does not match the SitePilot API contract.",
+      `Upload response does not match the ${appConfig.name} API contract.`,
     );
   const x = parsed.data;
   const d = x.document;
@@ -342,7 +342,7 @@ export const api = {
     const parsed = authMeResponseSchema.safeParse(data);
     if (!parsed.success)
       throw new ApiError(
-        "Account response does not match the SitePilot API contract.",
+        `Account response does not match the ${appConfig.name} API contract.`,
       );
     return parsed.data;
   },
@@ -718,7 +718,7 @@ export const api = {
     const parsed = healthResponseSchema.safeParse(data);
     if (!parsed.success)
       throw new ApiError(
-        "Health response does not match the SitePilot API contract.",
+        `Health response does not match the ${appConfig.name} API contract.`,
       );
     return parsed.data;
   },
@@ -736,7 +736,7 @@ export const api = {
     const parsed = searchResponseSchema.safeParse(data);
     if (!parsed.success)
       throw new ApiError(
-        "Search response does not match the SitePilot contract.",
+        `Search response does not match the ${appConfig.name} contract.`,
       );
     return parsed.data.hits.map(toSearchHit);
   },
@@ -754,7 +754,7 @@ export const api = {
         : null;
     if (!rows)
       throw new ApiError(
-        "Conversation list does not match the SitePilot API contract.",
+        `Conversation list does not match the ${appConfig.name} API contract.`,
       );
     const now = new Date().toISOString();
     return {
@@ -783,7 +783,7 @@ export const api = {
     const { data } = await http.post("/api/agent/conversations", {});
     if (typeof data?.id !== "string")
       throw new ApiError(
-        "Conversation response does not match SitePilot API contract.",
+        `Conversation response does not match ${appConfig.name} API contract.`,
       );
     rememberConversation(data.id);
     const now = data.createdAt ?? new Date().toISOString();
@@ -808,7 +808,7 @@ export const api = {
     const parsed = conversationSchemaBackend.safeParse(data);
     if (!parsed.success)
       throw new ApiError(
-        `Conversation response does not match SitePilot API contract: ${parsed.error.issues.map((issue) => `${issue.path.join(".") || "response"}: ${issue.message}`).join("; ")}`,
+        `Conversation response does not match ${appConfig.name} API contract: ${parsed.error.issues.map((issue) => `${issue.path.join(".") || "response"}: ${issue.message}`).join("; ")}`,
       );
     const messages = parsed.data.messages.map((m) => ({
       ...toMessage(
@@ -849,7 +849,7 @@ export const api = {
     );
     if (data?.id !== id || data?.title !== normalized)
       throw new ApiError(
-        "Rename response does not match SitePilot API contract.",
+        `Rename response does not match ${appConfig.name} API contract.`,
       );
     return { id, title: normalized };
   },
@@ -862,7 +862,7 @@ export const api = {
     );
     if (data?.id !== id || typeof data?.deletedAt !== "string")
       throw new ApiError(
-        "Delete response does not match SitePilot API contract.",
+        `Delete response does not match ${appConfig.name} API contract.`,
       );
     forgetConversation(id);
     return { id, deletedAt: data.deletedAt };
@@ -882,7 +882,7 @@ export const api = {
     const result = agentAnswerSchema.safeParse(data);
     if (!result.success)
       throw new ApiError(
-        "Agent response does not match the SitePilot API contract.",
+        `Agent response does not match the ${appConfig.name} API contract.`,
       );
     const citations =
       result.data.citationValidation === "valid"
@@ -1120,7 +1120,7 @@ export const api = {
     const parsed = documentListSchema.safeParse(data);
     if (!parsed.success)
       throw new ApiError(
-        "Document list does not match SitePilot API contract.",
+        `Document list does not match ${appConfig.name} API contract.`,
       );
     return {
       documents: parsed.data.documents.map((d) => ({
@@ -1338,7 +1338,7 @@ export const api = {
     const { data } = await http.get("/api/auth/members", { signal });
     if (!Array.isArray(data))
       throw new ApiError(
-        "Member list does not match the SitePilot API contract.",
+        `Member list does not match the ${appConfig.name} API contract.`,
       );
     return data.map((member: unknown) => tenantMemberSchema.parse(member));
   },

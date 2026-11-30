@@ -9,6 +9,7 @@ import {
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { http, refreshSession } from "../api/client";
+import { appConfig } from "../config/brand";
 import {
   session,
   type AuthResponse,
@@ -39,7 +40,7 @@ let restoreInFlight: Promise<boolean> | null = null;
 function acceptAuth(data: AuthResponse, email?: string) {
   if (!data?.accessToken || data.tokenType !== "Bearer" || !data.user?.id)
     throw new Error(
-      "Authentication response did not match the SitePilot contract.",
+      `Authentication response did not match the ${appConfig.name} contract.`,
     );
   session.setAuth(data, email);
 }
