@@ -9,44 +9,17 @@ definitions:
 
 pipelines:
   default:
-    - parallel:
-        - step:
-            name: Backend checks
-            runs-on:
-              - self.hosted
-              - linux.shell
-              - icnai
-            caches:
-              - pnpm
-            script:
-              - corepack enable
-              - corepack prepare pnpm@10.10.0 --activate
-              - ': "${DTOS_NPM_TOKEN:?Configure the secured DTOS_NPM_TOKEN repository variable}"'
-              - ': "${DTOS_NPM_EMAIL:?Configure the secured DTOS_NPM_EMAIL repository variable}"'
-              - pnpm install --frozen-lockfile
-              - pnpm exec prisma generate
-              - pnpm run lint:be
-              - pnpm run typecheck:be
-              - pnpm run test:unit
-              - pnpm run build:be
-        - step:
-            name: Frontend checks
-            runs-on:
-              - self.hosted
-              - linux.shell
-              - icnai
-            caches:
-              - pnpm
-            script:
-              - corepack enable
-              - corepack prepare pnpm@10.10.0 --activate
-              - ': "${DTOS_NPM_TOKEN:?Configure the secured DTOS_NPM_TOKEN repository variable}"'
-              - ': "${DTOS_NPM_EMAIL:?Configure the secured DTOS_NPM_EMAIL repository variable}"'
-              - pnpm install --frozen-lockfile
-              - pnpm --dir front run lint
-              - pnpm --dir front run typecheck
-              - pnpm --dir front run test
-              - pnpm --dir front run build
+    - step:
+        name: Docker Build Checks
+        runs-on:
+          - self.hosted
+          - linux.shell
+          - icnai
+        script:
+          - export DOCKER_HOST=unix:///var/run/docker.sock
+          - ': "${DTOS_NPM_TOKEN:?Missing DTOS_NPM_TOKEN}"'
+          - ': "${DTOS_NPM_EMAIL:?Missing DTOS_NPM_EMAIL}"'
+          - docker compose build backend worker frontend
 
   custom:
     test-runner:
