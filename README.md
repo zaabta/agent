@@ -1,6 +1,92 @@
 # SitePilot — NestJS + LangGraph + TypeGraph + Prisma
 
-Isolated development backend. The legacy SitePilot backend, database and volumes are not used or modified.
+Unified frontend and backend workspace. The repository root contains the NestJS/LangGraph backend; `front/` contains the React/Vite frontend. pnpm 10.10.0 is pinned for the root install. Frontend packages are declared once in the root manifest so one `pnpm install` installs both applications; use `pnpm install --frozen-lockfile` for reproducible CI/deploy builds. The existing PostgreSQL/pgvector and Redis Compose volumes are reused.
+
+## Unified workspace setup
+
+Requirements: Node.js 22.18+, pnpm 10.10.0 (or compatible pnpm), and Docker Compose v2. Copy `.env.example` to `.env`, set `COMPANY_WORKSPACE_ID` to the existing company workspace, and replace `AUTH_JWT_SECRET` with at least 32 random bytes. Keep provider keys and encryption keys in `.env`; never put backend secrets in `VITE_*` values.
+
+```sh
+pnpm install
+pnpm run prisma:generate
+docker compose up -d db redis
+pnpm run prisma:deploy
+pnpm run typegraph:deploy
+pnpm run dev
+```
+
+The frontend uses Vite's `/api` and `/health` proxy to the local backend. Set `VITE_API_PROXY_TARGET` to override the target. Root scripts work across Windows, Linux, and macOS; `concurrently` stops both development processes when either exits.
+
+| Command | Action |
+| --- | --- |
+| `pnpm run dev` | Start backend and frontend in development mode |
+| `pnpm run dev:be` / `pnpm run dev:fe` | Start one app |
+| `pnpm run dev:api:studio` | Start the backend API and Prisma Studio together (Ctrl+C stops both) |
+| `pnpm run build` | Build backend JS and frontend assets |
+| `pnpm run build:be` / `pnpm run build:fe` | Build one app |
+| `pnpm run lint` / `pnpm run typecheck` / `pnpm run test` | Check and test both apps |
+
+### Production deployment
+
+Copy `.env.example` to `.env` and retain the database password used by any existing Compose volume. Review and back up the database before applying pending migrations. Historical migration SQL includes index changes and data cleanup, so migration deployment is an explicit step before the stack update:
+
+```sh
+docker compose build
+docker compose run --rm backend pnpm run prisma:deploy
+docker compose run --rm backend pnpm run typegraph:deploy
+docker compose up -d --build
+```
+
+Run `docker compose up -d --build` after reviewing/applying pending migrations as above. The frontend is served at `http://<server>:8080` by default. Nginx proxies API and health requests over the private Compose network, disables buffering for SSE, and keeps authentication cookies same-origin. The confirmed existing Docker volumes `agent_sitepilot_mastra_pg` and `agent_sitepilot_mastra_redis` are named explicitly; uploads and optional Ollama models have persistent volumes. Do not use `docker compose down -v` on a server with data to preserve. Set `FRONTEND_PORT` to change the public port, and set strong authentication/encryption secrets in `.env`. The existing PostgreSQL role defaults to `sitepilot`; retain its current password for an existing volume, and rotate it separately before changing `POSTGRES_PASSWORD`.
+
+Enable optional local Ollama with `docker compose --profile local-llm up -d ollama`, then pull `qwen3:8b` and `nomic-embed-text` using `docker compose exec ollama ollama pull <model>`. The Compose backend uses `http://ollama:11434`.
+
+### MCP servers
+
+Outgoing MCP connections are managed from **MCP Management → MCP Clients** in the frontend. The client uses the official TypeScript SDK's Streamable HTTP transport. Register a server endpoint on the same origin as its approved connection profile, test it, discover tools, then explicitly enable allowed tools. MCP tool IDs are namespaced and duplicate planner selections are removed. Tool descriptions and results are treated as untrusted input; execution arguments and request metadata are logged without credentials or tool output.
+
+For Atomic, register the organization's MCP endpoint with profile ID `atomic`, choose **Each user connects their own account**, and have each authorized user connect from the MCP servers page. The existing Atomic cookie refresh flow supplies that user's bearer token to MCP calls. There is no administrator credential fallback. Keep the existing direct Atomic API integration available while migrating. The endpoint URL is deployment-specific and is not a frontend environment variable. `mcpAuthMode=NONE` is the default; per-user authentication reuses the encrypted profile credential store. Apply the additive MCP migration with `pnpm run prisma:deploy` before using MCP endpoints.
+
+The MCP client/registry integration test uses a local Streamable HTTP server and verifies auth-header propagation. A live Atomic data retrieval test requires the organization's real MCP endpoint, account credentials, and authorized data; those are not stored in this repository or available in this development environment.
+
+### Incoming ICN AI MCP server
+
+The backend also serves ICN AI capabilities at `/mcp` using the official TypeScript MCP server SDK. Nginx forwards Streamable HTTP requests and SSE responses without buffering. The server is disabled by default; set `MCP_PUBLIC_URL` to the externally reachable URL ending in `/mcp`, apply the additive migration, then enable it from **MCP Management → MCP Server**. Production remote URLs and OAuth issuer URLs must use HTTPS and the issuer must share the MCP host.
+
+Incoming clients use OAuth 2.0 `client_credentials` discovery with `client_secret_basic` and scope `mcp`. An installation owner creates a client from the management page; the generated secret is displayed once. Each credential is bound to its creating ICN AI user and tenant. Requests use that user's existing tool permissions and, for Atomic, that user's own connected account. Revoking a client or session immediately blocks its access token. This server does not advertise interactive authorization-code flow or dynamic client registration; use a client that supports the advertised client-credentials grant.
+
+Tools are individually disabled by default and are exposed only when marked read-only and enabled. External MCP tools are excluded to prevent recursive execution. Tool arguments are schema-validated by the existing registry; results are field-masked, optionally PII-masked, and size-limited before they leave ICN AI. The management page shows live settings, dynamic tool policies, per-client allowlists, active token sessions, aggregate execution metrics, and filtered sanitized audit records. External AI services may receive prompts entered directly into their own interfaces; ICN AI cannot inspect or mask those prompts before the external service receives them.
+
+The incoming MCP management UI requires migration `202612010002_mcp_client_tool_permissions` to support per-client tool allowlists. It is additive and leaves existing clients with `NULL` allowlists, preserving their current tenant-level exposure behavior until an owner sets an explicit client policy.
+
+Apply the incoming-server tables with the existing migration process after reviewing the additive SQL:
+
+```sh
+pnpm run prisma:deploy
+```
+
+Then set `MCP_PUBLIC_URL=https://<company-host>/mcp` in `.env`, deploy with `docker compose up -d --build`, and enable the server in the UI. No migration is applied automatically by the application.
+
+### Environment and troubleshooting
+
+`.env.example` documents backend and root-level Vite settings; `front/.env.example` lists the public frontend settings for reference. Frontend packages are installed from the root manifest. Leave `VITE_API_BASE_URL` blank for the Vite dev proxy or production same-origin proxy. Vite variables are public. Compose overrides local database and Redis addresses with service names inside containers.
+
+- Check startup with `docker compose ps` and `docker compose logs backend worker frontend`.
+- If a migration fails, back up the database, inspect the SQL under `prisma/migrations/`, and run `docker compose run --rm backend pnpm run prisma:deploy` after review.
+- If the UI cannot reach the API, verify backend health and use the frontend's single public origin.
+- If Ollama calls fail, start the `local-llm` profile, pull the configured models, and confirm embedding dimensions.
+
+### DTOS document storage
+
+When DTOS credentials are configured, new document originals are uploaded to DTOS through the official `@ictas/storage-sdk` backend client; installations without DTOS credentials retain the existing local storage path. The client credential variables are backend-only (`DTOS_CLIENT_ID`, `DTOS_CLIENT_SECRET`); `DTOS_BASE_URL` may be left blank to use the SDK's published company endpoint, and `DTOS_FOLDER` defaults to `icn-ai`. The documents page streams authorized downloads and supported previews through the API; permanent DTOS URLs and credentials are never returned to the browser. The worker downloads and verifies the SDK-provided SHA-256 before parsing and indexing. PostgreSQL stores the DTOS object ID in the existing storage-key field plus provider/folder/status metadata. RAG progress and retries remain in the existing document worker and SSE event flow.
+
+The additive `202612010001_dtos_document_storage` migration defaults existing rows to `LOCAL`, preserving their current file references. Existing local originals and the shared uploads volume are not removed or migrated automatically; new uploads use DTOS when configured and LOCAL otherwise. Keep the current uploads volume until existing files have been backed up and verified. A failed index retains its DTOS original so the existing version reindex/retry action can run without another upload. Deletion removes the stored object before deleting its database record.
+
+Use a private registry token only where images are built. Set `DTOS_NPM_TOKEN` in the build host's secret environment before `docker compose build` or `docker compose up -d --build`; Compose passes it as a BuildKit secret to backend and frontend dependency-install steps, and the Docker images do not retain it. CI requires the `DTOS_NPM_TOKEN` GitHub Actions secret to install the private SDK. Do not put it in `VITE_*` variables or frontend image build arguments. The checked-in `.npmrc` contains the private package scope and reads its token from `DTOS_NPM_TOKEN`; no token is stored in Git. The token is required for fresh installs and Docker builds.
+
+The authenticated `GET /api/documents/storage/health` endpoint uses the SDK's authenticated `list(1)` request as its connectivity check. Set backend client credentials in `.env` to enable DTOS storage; without them, new uploads use local storage. Restart the backend and worker after changing storage settings. For private registry build failures, verify the build host/Actions secret; for DTOS API failures, inspect sanitized backend logs and verify outbound access and the DTOS client permissions. The development environment has no DTOS client credentials, so live upload, preview/download checksum, deletion, and indexing against company storage must be verified in an authorized company environment.
+
+## Architecture
 
 ## Architecture
 
@@ -16,16 +102,16 @@ Isolated development backend. The legacy SitePilot backend, database and volumes
 ```bash
 pnpm install
 cp .env.example .env
-pnpm prisma:generate
+pnpm run prisma:generate
 docker compose up -d db
-pnpm prisma:deploy
-pnpm typegraph:deploy
-pnpm typecheck
-pnpm test
-pnpm dev
+pnpm run prisma:deploy
+pnpm run typegraph:deploy
+pnpm run typecheck
+pnpm run test
+pnpm run dev
 ```
 
-Choose Router, Planner, and Answer providers/models and add cloud API keys in the LLM Settings page. The backend needs `LLM_CREDENTIALS_ENCRYPTION_KEY` to encrypt UI-managed keys. `AGENT_PROVIDER` and `AGENT_MODEL` seed shared model defaults; each role can be configured independently. `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, and `OPENAI_API_KEY` remain supported as credential fallbacks. `pnpm prisma:deploy` applies additive migrations; it does not reset the database.
+Choose Router, Planner, and Answer providers/models and add cloud API keys in the LLM Settings page. The backend needs `LLM_CREDENTIALS_ENCRYPTION_KEY` to encrypt UI-managed keys. `AGENT_PROVIDER` and `AGENT_MODEL` seed shared model defaults; each role can be configured independently. `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, and `OPENAI_API_KEY` remain supported as credential fallbacks. `pnpm run prisma:deploy` applies additive migrations; it does not reset the database.
 
 Default API: `http://127.0.0.1:3220`. Development database: `postgres://sitepilot:sitepilot@localhost:5444/sitepilot`.
 
@@ -53,7 +139,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/jso
 curl -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:3220/api/admin/llm/usage?period=last7days&groupBy=model'
 ```
 
-Settings return `{settings, secrets:{geminiConfigured,openrouterConfigured}}`; model results preserve exact provider/model identifiers. Usage results return `timezone`, UTC `from`/`to`, `groupBy`, and grouped `data` with invocation count, input/output/total/cached/reasoning tokens, missing usage count, and average latency. Provider usage values are recorded by LangGraph callbacks; unavailable token counts remain null. No prompt or document contents and no prices/costs are stored. The new additive migration is `202611130001_runtime_llm_registry_usage`; run `pnpm prisma:generate` then `pnpm prisma:deploy` after reviewing the migration in the target environment. Stop the local API and document worker before generating Prisma so Windows can replace the query-engine DLL. Do not run the deploy command against production without the normal production approval.
+Settings return `{settings, secrets:{geminiConfigured,openrouterConfigured}}`; model results preserve exact provider/model identifiers. Usage results return `timezone`, UTC `from`/`to`, `groupBy`, and grouped `data` with invocation count, input/output/total/cached/reasoning tokens, missing usage count, and average latency. Provider usage values are recorded by LangGraph callbacks; unavailable token counts remain null. No prompt or document contents and no prices/costs are stored. The new additive migration is `202611130001_runtime_llm_registry_usage`; run `pnpm run prisma:generate` then `pnpm run prisma:deploy` after reviewing the migration in the target environment. Stop the local API and document worker before generating Prisma so Windows can replace the query-engine DLL. Do not run the deploy command against production without the normal production approval.
 
 ## API
 
@@ -66,17 +152,17 @@ Conversation history is bounded by `AGENT_HISTORY_MESSAGES` and `AGENT_HISTORY_M
 ### Build and tests
 
 ```bash
-pnpm prisma:generate
-pnpm lint
-pnpm build
-pnpm typecheck
-pnpm test:unit
-pnpm test
+pnpm run prisma:generate
+pnpm run lint
+pnpm run build
+pnpm run typecheck
+pnpm run test:unit
+pnpm run test
 ```
 
 On Windows, stop the local API and document worker before `prisma:generate`; running Node processes can lock `query_engine-windows.dll`. The generate script checks for workspace processes and prints the blocking PIDs before exiting.
 
-The test harness also exposes `pnpm test:integration` for opt-in `*.e2e.test.ts` files; run it only with the isolated service environment and variables documented by each test. Named scripts include `pnpm test:e2e:stream`, `pnpm test:e2e:documents`, and `pnpm test:e2e:typegraph`. These suites require PostgreSQL, Redis, TypeGraph, worker, and local model services as applicable. Live Gemini checks consume quota and should be run only when quota is available. GitHub Actions runs lint, typecheck, build, and the non-E2E regression suite on pushes and pull requests.
+The test harness also exposes `pnpm run test:integration` for opt-in `*.e2e.test.ts` files; run it only with the isolated service environment and variables documented by each test. Named scripts include `pnpm run test:e2e:stream`, `pnpm run test:e2e:documents`, and `pnpm run test:e2e:typegraph`. These suites require PostgreSQL, Redis, TypeGraph, worker, and local model services as applicable. Live Gemini checks consume quota and should be run only when quota is available. GitHub Actions runs lint, typecheck, build, and the non-E2E regression suite on pushes and pull requests.
 
 ```bash
 curl -X POST http://127.0.0.1:3220/api/agent/ask \
@@ -182,15 +268,15 @@ Chunk limits can be tuned with `SITEPILOT_CHUNK_MAX_TOKENS`, `SITEPILOT_CHUNK_TA
 
 ## Tests
 
-`pnpm test` runs the unit suite. For a running local API, installed local Ollama models and the synthetic pricing fixture already indexed in the isolated development TypeGraph, run:
+`pnpm run test` runs the unit suite. For a running local API, installed local Ollama models and the synthetic pricing fixture already indexed in the isolated development TypeGraph, run:
 
 ```bash
-AGENT_E2E_URL=http://127.0.0.1:3220 AGENT_E2E_BEARER="$TOKEN" pnpm test:e2e:stream
+AGENT_E2E_URL=http://127.0.0.1:3220 AGENT_E2E_BEARER="$TOKEN" pnpm run test:e2e:stream
 ```
 
 This real integration test checks LangGraph tool events, multiple text deltas before `done`, a verified citation and persisted conversation messages.
 
-The synchronous `/ask` compatibility and two-turn history test is available as `pnpm test:e2e:ask` under the same environment requirements.
+The synchronous `/ask` compatibility and two-turn history test is available as `pnpm run test:e2e:ask` under the same environment requirements.
 
 ### Excel ranking and drawing evidence
 
@@ -198,7 +284,7 @@ The workflow accepts requests such as “Top five employees by violation count i
 2025” and “How many safety violations do they have?”. A ranked result from a single
 sheet can be reused in a later turn of the same conversation. Its sheet, version,
 selected values and applicable filters are used to constrain the SQL query. Apply
-the additive migration with `npm run prisma:deploy` against your development
+the additive migration with `pnpm run prisma:deploy` against your development
 database before starting the updated API.
 
 Set `OLLAMA_VISION_MODEL` on the document worker to an installed local Ollama
@@ -267,11 +353,11 @@ curl -H "Authorization: Bearer $TOKEN" 'http://localhost:3220/api/admin/llm/usag
 
 `POST /settings` accepts only `AGENT_PROVIDER`, `AGENT_MODEL`, `OLLAMA_THINK`, `AGENT_HISTORY_MESSAGES`, `AGENT_HISTORY_MESSAGE_CHARS`, `AGENT_REQUEST_TIMEOUT_MS`, and `TYPEGRAPH_MIN_SCORE`. Secret values are never returned; settings response includes configured flags for Gemini, OpenRouter, and OpenAI. Credential save, revoke, and connection-test endpoints are documented in `docs/llm-models-and-usage.md`; generic runtime settings cannot write credentials. Usage responses contain token counts only and use Europe/Istanbul date buckets.
 
-On an offline Windows workstation with Prisma engines already installed in pnpm's store, generation can use the local 6.19.3 binaries rather than fetching checksums:
+On an offline Windows workstation with Prisma engines already installed in pnpm's dependency tree, generation can use the local 6.19.3 binaries rather than fetching checksums:
 
 ```powershell
-$env:PRISMA_SCHEMA_ENGINE_BINARY = (Resolve-Path 'node_modules/.pnpm/@prisma+engines@6.19.3/node_modules/@prisma/engines/schema-engine-windows.exe').Path
-$env:PRISMA_QUERY_ENGINE_LIBRARY = (Resolve-Path 'node_modules/.pnpm/@prisma+engines@6.19.3/node_modules/@prisma/engines/query_engine-windows.dll.node').Path
+$env:PRISMA_SCHEMA_ENGINE_BINARY = (Resolve-Path 'node_modules/@prisma/engines/schema-engine-windows.exe').Path
+$env:PRISMA_QUERY_ENGINE_LIBRARY = (Resolve-Path 'node_modules/@prisma/engines/query_engine-windows.dll.node').Path
 $env:PRISMA_ENGINES_CHECKSUM_IGNORE_MISSING = '1'
 node node_modules/prisma/build/index.js validate
 node node_modules/prisma/build/index.js generate

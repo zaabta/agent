@@ -1,9 +1,10 @@
 services:
   db:
     image: pgvector/pgvector:pg16
+    restart: unless-stopped
     environment:
       POSTGRES_USER: sitepilot
-      POSTGRES_PASSWORD: sitepilot
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sitepilot}
       POSTGRES_DB: sitepilot
     ports:
       - '127.0.0.1:5444:5432'
@@ -13,9 +14,12 @@ services:
       test: ['CMD-SHELL', 'pg_isready -U sitepilot -d sitepilot']
       interval: 5s
       timeout: 3s
-      retries: 10
+      retries: 20
+      start_period: 10s
+
   redis:
     image: redis:7-alpine
+    restart: unless-stopped
     command: ['redis-server', '--appendonly', 'yes']
     ports:
       - '127.0.0.1:6392:6379'
@@ -25,7 +29,104 @@ services:
       test: ['CMD', 'redis-cli', 'ping']
       interval: 5s
       timeout: 3s
-      retries: 10
+      retries: 20
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      secrets:
+        - dtos_npm_token
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      API_HOST: 0.0.0.0
+      DATABASE_URL: postgres://sitepilot:${POSTGRES_PASSWORD:-sitepilot}@db:5432/sitepilot
+      REDIS_URL: redis://redis:6379
+      OLLAMA_BASE_URL: http://ollama:11434
+      UPLOAD_DIR: /app/.sitepilot-data/uploads
+      MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-}
+      MCP_OAUTH_ISSUER_URL: ${MCP_OAUTH_ISSUER_URL:-}
+    expose:
+      - '3220'
+    volumes:
+      - sitepilot_uploads:/app/.sitepilot-data/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'node', '-e', "fetch('http://127.0.0.1:3220/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 4s
+      retries: 12
+      start_period: 30s
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    command: ['node', 'dist/src/document-worker.js']
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://sitepilot:${POSTGRES_PASSWORD:-sitepilot}@db:5432/sitepilot
+      REDIS_URL: redis://redis:6379
+      OLLAMA_BASE_URL: http://ollama:11434
+      UPLOAD_DIR: /app/.sitepilot-data/uploads
+    volumes:
+      - sitepilot_uploads:/app/.sitepilot-data/uploads
+    depends_on:
+      backend:
+        condition: service_healthy
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: .
+      dockerfile: front/Dockerfile
+      secrets:
+        - dtos_npm_token
+    restart: unless-stopped
+    ports:
+      - '${FRONTEND_PORT:-8080}:80'
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '--spider', 'http://127.0.0.1/']
+      interval: 15s
+      timeout: 4s
+      retries: 5
+      start_period: 5s
+
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ['local-llm']
+    restart: unless-stopped
+    volumes:
+      - sitepilot_ollama:/root/.ollama
+    healthcheck:
+      test: ['CMD', 'ollama', 'list']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+
 volumes:
   sitepilot_mastra_pg:
+    name: agent_sitepilot_mastra_pg
   sitepilot_mastra_redis:
+    name: agent_sitepilot_mastra_redis
+  sitepilot_uploads:
+  sitepilot_ollama:
+
+secrets:
+  dtos_npm_token:
+    environment: DTOS_NPM_TOKEN

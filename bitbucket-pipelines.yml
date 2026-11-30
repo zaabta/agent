@@ -1,0 +1,58 @@
+image: node:22.18.0
+
+options:
+  max-time: 30
+
+definitions:
+  caches:
+    pnpm: $HOME/.local/share/pnpm/store
+
+pipelines:
+  default:
+    - parallel:
+        - step:
+            name: Backend checks
+            caches:
+              - pnpm
+            script:
+              - corepack enable
+              - corepack prepare pnpm@10.10.0 --activate
+              - ': "${DTOS_NPM_TOKEN:?Configure the secured DTOS_NPM_TOKEN repository variable}"'
+              - pnpm install --frozen-lockfile
+              - pnpm exec prisma generate
+              - pnpm run lint:be
+              - pnpm run typecheck:be
+              - pnpm run test:unit
+              - pnpm run build:be
+        - step:
+            name: Frontend checks
+            caches:
+              - pnpm
+            script:
+              - corepack enable
+              - corepack prepare pnpm@10.10.0 --activate
+              - ': "${DTOS_NPM_TOKEN:?Configure the secured DTOS_NPM_TOKEN repository variable}"'
+              - pnpm install --frozen-lockfile
+              - pnpm --dir front run lint
+              - pnpm --dir front run typecheck
+              - pnpm --dir front run test
+              - pnpm --dir front run build
+
+  custom:
+    test-runner:
+      - step:
+          name: Test ICN AI self-hosted runner
+          runs-on:
+            - self.hosted
+            - linux.shell
+            - icnai
+          script:
+            - echo "ICN AI Runner is working"
+            - hostname
+            - whoami
+            - docker version
+            - docker compose version
+            - docker ps
+            - test -w /opt/icnai
+            - df -h /
+            - free -h

@@ -1,0 +1,15 @@
+.git
+.git-frontend-history
+node_modules
+**/node_modules
+dist
+**/dist
+coverage
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+.sitepilot-data
+front/.git
