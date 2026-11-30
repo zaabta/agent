@@ -52,11 +52,11 @@ Reference validation is not mathematical proof that every claim is entailed. Rea
 Use a disposable workspace and the native PostgreSQL/pgvector + Redis + Ollama setup in `REPORT.md` / `docker-compose.audit.yml`. Do not enable development API-key authentication just to run these tests.
 
 ```bash
-pnpm install --frozen-lockfile
-pnpm prisma:generate
-pnpm typecheck
-pnpm typecheck:audit
-pnpm test
+npm ci
+npm run prisma:generate
+npm run typecheck
+npm run typecheck:audit
+npm run test
 ```
 
 With the API and worker running and a real test user's bearer token:
@@ -69,9 +69,9 @@ export CONFIRM_ISOLATED_E2E=true
 CONFIRM_ISOLATED_QUALITY_WORKSPACE=true pnpm eval:seed
 pnpm eval:live-audit
 EVAL_LABEL=live-qwen3-8b pnpm eval:quality
-RUN_DOCUMENT_E2E=true pnpm test:e2e:documents
+RUN_DOCUMENT_E2E=true npm run test:e2e:documents
 RUN_DOCUMENT_VERSION_E2E=true pnpm exec tsx --test test/document-versioning.e2e.test.ts
-RUN_DOCUMENT_E2E=true pnpm test:e2e:cancellation
+RUN_DOCUMENT_E2E=true npm run test:e2e:cancellation
 RUN_WORKER_MONITORING_E2E=true pnpm exec tsx --test test/worker-monitoring.e2e.test.ts
 ```
 

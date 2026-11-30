@@ -63,14 +63,14 @@ The live runner stores question, expected facts/documents, actual answer, cited 
 
 ## Reproduction
 
-Use the repository's Node >=22.18 and pnpm 10.10.0. No new runtime dependencies or schema migrations are required.
+Use the repository's Node >=22.18 and npm 11. No new runtime dependencies or schema migrations are required.
 
 ```bash
-pnpm install --frozen-lockfile
-pnpm prisma:generate
-pnpm typecheck
-pnpm typecheck:audit
-pnpm test
+npm ci
+npm run prisma:generate
+npm run typecheck
+npm run typecheck:audit
+npm run test
 pnpm exec prisma validate
 pnpm eval:workflow
 pnpm eval:quality
@@ -94,8 +94,8 @@ Disposable live stack (all resources are project-prefixed and separate from the 
 docker compose -p sitepilot-audit -f docker-compose.audit.yml up -d db redis ollama
 docker compose -p sitepilot-audit -f docker-compose.audit.yml exec ollama ollama pull nomic-embed-text
 docker compose -p sitepilot-audit -f docker-compose.audit.yml exec ollama ollama pull qwen3:8b
-docker compose -p sitepilot-audit -f docker-compose.audit.yml run --rm api pnpm prisma:deploy
-docker compose -p sitepilot-audit -f docker-compose.audit.yml run --rm api pnpm typegraph:deploy
+docker compose -p sitepilot-audit -f docker-compose.audit.yml run --rm api npm run prisma:deploy
+docker compose -p sitepilot-audit -f docker-compose.audit.yml run --rm api npm run typegraph:deploy
 docker compose -p sitepilot-audit -f docker-compose.audit.yml up -d api worker
 ```
 

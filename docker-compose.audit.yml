@@ -44,7 +44,7 @@ services:
       redis: { condition: service_healthy }
   worker:
     <<: *backend
-    command: ['pnpm', 'worker']
+    command: ['npm', 'run', 'worker']
     ports: []
 volumes:
   audit_pg:
