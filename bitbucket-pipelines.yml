@@ -55,6 +55,7 @@ pipelines:
             - linux.shell
             - icnai
           script:
+            - export DOCKER_HOST=unix:///var/run/docker.sock
             - echo "ICN AI Runner is working"
             - hostname
             - whoami
