@@ -1,4 +1,3 @@
-
 #!/usr/bin/env bash
 
 set -Eeuo pipefail
@@ -13,16 +12,21 @@ APP_DIR=/opt/icnai/app
 
 test -s "$ICNAI_ENV_FILE"
 
-# Prevent concurrent deployments
+if [ "${BITBUCKET_BRANCH:-}" != "main" ]; then
+  echo "Production deployment requires main branch"
+  exit 1
+fi
+
 exec 9>/opt/icnai/deploy.lock
 flock -n 9 || {
   echo "Another deployment is running"
   exit 1
 }
 
+echo "=== Preparing application ==="
+
 mkdir -p "$APP_DIR"
 
-# Copy source code without local secrets
 git archive HEAD | tar -x -C "$APP_DIR"
 
 cd "$APP_DIR"
@@ -34,44 +38,51 @@ compose() {
     --profile local-llm "$@"
 }
 
-echo "=== Validate configuration ==="
+echo "=== Validating configuration ==="
+
 compose config --quiet
 
-echo "=== Build application ==="
+echo "=== Building images ==="
+
 compose build backend worker frontend
 
-echo "=== Start infrastructure ==="
+echo "=== Starting infrastructure ==="
+
 compose up -d --no-recreate --wait \
   db redis ollama
 
-echo "=== Prepare Ollama models ==="
+echo "=== Checking Ollama models ==="
 
-ensure_model() {
-  if compose exec -T ollama ollama show "$1" >/dev/null 2>&1; then
-    echo "Model already installed: $1"
-  else
-    compose exec -T ollama ollama pull "$1"
-  fi
-}
+compose exec -T ollama ollama show \
+  nomic-embed-text:latest >/dev/null
 
-ensure_model nomic-embed-text:latest
-ensure_model qwen3:4b-instruct-2507-q4_K_M
-ensure_model qwen3.5:4b-q4_K_M
+compose exec -T ollama ollama show \
+  qwen3:4b-instruct-2507-q4_K_M >/dev/null
 
-echo "=== Prisma migrations ==="
+compose exec -T ollama ollama show \
+  qwen3.5:4b-q4_K_M >/dev/null
+
+echo "=== Running Prisma migrations ==="
+
 compose run --rm --no-deps backend \
   pnpm exec prisma migrate deploy
 
-echo "=== TypeGraph deployment ==="
+echo "=== Deploying TypeGraph schema ==="
+
 compose run --rm --no-deps backend \
   node dist/src/scripts/deploy-typegraph.js
 
-echo "=== Deploy application ==="
+echo "=== Starting application ==="
+
 compose up -d --no-build --wait \
   --wait-timeout 240 \
   backend worker frontend
 
-echo "=== Health check ==="
+echo "=== Application health ==="
+
+curl --fail --silent --show-error \
+  http://127.0.0.1:8080/health
+
 compose ps
 
 echo "=== Deployment completed ==="
