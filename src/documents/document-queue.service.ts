@@ -9,6 +9,7 @@ export interface ProcessDocumentJob {
   tenantId: string;
   userId?: string;
   storageKey: string;
+  storageProvider?: 'LOCAL' | 'DTOS';
   filename: string;
   checksum: string;
   fileSize: number;

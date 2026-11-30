@@ -1,5 +1,7 @@
 import { Annotation, END, START, StateGraph } from '@langchain/langgraph';
+import { HumanMessage, SystemMessage } from '@langchain/core/messages';
 import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
 import { config } from '../config.js';
 import type { TypegraphService } from '../typegraph/typegraph.service.js';
 import type { StructuredDataService } from '../documents/structured-data.service.js';
@@ -13,12 +15,15 @@ import {
   createAgentToolRegistry,
   plannedToolSelections,
   type ToolCatalogEntry,
+  type CachedToolEvidence,
   type ToolEvidenceResult,
 } from './tool-registry.js';
 import { createSemanticRouter } from './semantic-router.js';
-import { createPlannerNode, type AgentPlan } from './planner-node.js';
+import { createPlannerNode, type AgentPlan, type PlannerState } from './planner-node.js';
 import { createAnswerProvider } from './answer-provider.js';
 import { createEvidencePreparationNodes } from './evidence-preparation-nodes.js';
+import { createLangGraphModel } from './model-factory.js';
+import { CustomToolError } from './custom-http-tool.js';
 import type {
   GraphTurn,
   GraphProgress,
@@ -56,6 +61,8 @@ export type GraphResult = {
   requestId: string;
   llmCalls: number;
   contextRelevant: boolean;
+  pendingToolCall: PendingToolCall | null;
+  toolEvidence: CachedToolEvidence[];
 };
 export const SITEPILOT_GRAPH_EDGES = [
   'START->router',
@@ -69,6 +76,52 @@ export const SITEPILOT_GRAPH_EDGES = [
   'finalization->END',
 ] as const;
 type ToolResult = ToolEvidenceResult;
+export type PendingToolCall = {
+  toolId: string;
+  args: Record<string, unknown>;
+  missingFields: string[];
+  intent: string;
+  attempts: number;
+};
+
+function cacheableToolEvidence(results: ToolResult[]): CachedToolEvidence[] {
+  const latest = new Map<string, CachedToolEvidence>();
+  for (const entry of results) {
+    const result = entry.result as {
+      customToolId?: unknown;
+      configurationVersion?: unknown;
+      input?: unknown;
+      inputSchema?: unknown;
+      data?: unknown;
+      outputSchema?: unknown;
+      capturedAt?: unknown;
+    };
+    if (
+      typeof result?.customToolId !== 'string' ||
+      !Number.isInteger(result.configurationVersion) ||
+      result.data === undefined
+    )
+      continue;
+    const input = entry.input ?? result.input;
+    const inputSchema = entry.inputSchema ?? result.inputSchema;
+    const outputSchema = entry.outputSchema ?? result.outputSchema;
+    try {
+      if (JSON.stringify({ input, inputSchema, data: result.data, outputSchema }).length > 6000) continue;
+    } catch {
+      continue;
+    }
+    latest.set(result.customToolId, {
+      toolId: result.customToolId,
+      version: result.configurationVersion as number,
+      input,
+      ...(inputSchema ? { inputSchema } : {}),
+      data: result.data,
+      ...(outputSchema ? { outputSchema } : {}),
+      capturedAt: entry.capturedAt ?? (typeof result.capturedAt === 'string' ? result.capturedAt : new Date().toISOString()),
+    });
+  }
+  return [...latest.values()].slice(-4);
+}
 
 const GraphState = Annotation.Root({
   message: Annotation<string>,
@@ -93,6 +146,9 @@ const GraphState = Annotation.Root({
   contextRelevant: Annotation<boolean>,
   catalog: Annotation<ToolCatalogEntry[]>,
   plan: Annotation<AgentPlan | undefined>,
+  pendingToolCall: Annotation<PendingToolCall | null>,
+  recoveryContext: Annotation<PlannerState['recoveryContext']>,
+  toolEvidence: Annotation<CachedToolEvidence[]>,
   toolResults: Annotation<ToolResult[]>,
   toolsCalled: Annotation<string[]>,
   sourceLimitations: Annotation<string[]>,
@@ -122,6 +178,7 @@ export function createLangGraphOrchestrator(deps: {
   structuredData?: StructuredDataService;
   principal: AuthPrincipal;
   backendTools?: BackendTools;
+  executionContext?: { conversationId: string; logicalRequestId: string };
   runtime: { router: RuntimeModelSnapshot; planner: RuntimeModelSnapshot; answer: RuntimeModelSnapshot };
   progress?: GraphProgress;
   onUsage?: (record: GraphUsage) => Promise<void> | void;
@@ -149,52 +206,208 @@ export function createLangGraphOrchestrator(deps: {
     onUsage: deps.onUsage,
     onDiagnostic: deps.onPlannerDiagnostic,
   });
+  const clarificationSchema = z.object({ question: z.string().min(1).max(500) });
+  const createClarificationQuestion = async (state: typeof GraphState.State, fields: string[]) => {
+    const fallback = `Please provide valid values for: ${fields.join(', ') || 'the required tool arguments'}.`;
+    try {
+      const model = (deps.models?.planner ?? createLangGraphModel(state.runtime.planner)).withStructuredOutput(
+        clarificationSchema,
+        { strict: false, includeRaw: true },
+      );
+      const startedAt = performance.now();
+      const raw: any = await model.invoke(
+        [
+          new SystemMessage(
+            'Ask exactly one concise clarification question in the same language as the current user request. Request only the listed missing or invalid input fields. Do not guess values or explain backend behavior. Return only the structured question.',
+          ),
+          new HumanMessage(
+            JSON.stringify({
+              request: privacy.mask(state.message),
+              conversation: state.history.slice(-6).map((turn) => ({
+                role: turn.role,
+                content: privacy.mask(turn.content.slice(-2000)),
+              })),
+              fields,
+            }),
+          ),
+        ],
+        { signal: state.signal },
+      );
+      await deps.onUsage?.({
+        requestId: state.requestId,
+        role: 'PLANNER',
+        usage: raw?.raw?.usage_metadata,
+        latencyMs: performance.now() - startedAt,
+        status: 'success',
+      });
+      const parsed = clarificationSchema.safeParse(raw?.parsed ?? raw);
+      return parsed.success ? parsed.data.question : fallback;
+    } catch (error) {
+      await deps.onUsage?.({
+        requestId: state.requestId,
+        role: 'PLANNER',
+        latencyMs: 0,
+        status: 'failed',
+        error,
+      });
+      return fallback;
+    }
+  };
   const toolExecutor = async (state: typeof GraphState.State) => {
     await state.progress?.('stage', {
       stage: 'tool_execution',
       status: 'in_progress',
       message: 'Executing authorized tools',
     });
-    const selections = plannedToolSelections(state.plan ?? { operation: 'respond' }, state.message);
-    if (!selections.length) return { toolResults: [], toolsCalled: [] };
-    const toolResults: ToolResult[] = [];
+    let plan = state.plan ?? { operation: 'respond' as const };
+    let selections = plannedToolSelections(plan, state.message);
+    const reusableToolResults: ToolResult[] = state.contextRelevant
+      ? state.toolEvidence.map((item) => ({
+          name: item.toolId,
+          capturedAt: item.capturedAt,
+          result: {
+            customToolId: item.toolId,
+            configurationVersion: item.version,
+            input: item.input,
+            inputSchema: item.inputSchema,
+            data: item.data,
+            outputSchema: item.outputSchema,
+            capturedAt: item.capturedAt,
+          },
+        }))
+      : [];
+    let llmCalls = state.llmCalls;
+    let recoveryUsed = false;
+    if (!selections.length && state.route === 'workspace' && plan.operation !== 'clarify' && !reusableToolResults.length) {
+      const reevaluated = await planner({
+        ...state,
+        llmCalls,
+        recoveryContext: { category: 'NO_VALIDATED_EVIDENCE', retrySafe: false },
+      } as PlannerState);
+      plan = reevaluated.plan;
+      llmCalls = reevaluated.llmCalls;
+      recoveryUsed = true;
+      selections = plannedToolSelections(plan, state.message);
+    }
+    if (!selections.length) {
+      const pendingToolCall = state.pendingToolCall
+        ? state.pendingToolCall.attempts >= 2
+          ? null
+          : { ...state.pendingToolCall, attempts: state.pendingToolCall.attempts + 1 }
+        : null;
+      return {
+        plan,
+        toolResults: reusableToolResults,
+        toolsCalled: [],
+        pendingToolCall,
+        toolEvidence: cacheableToolEvidence(reusableToolResults),
+        llmCalls,
+      };
+    }
+    const toolResults: ToolResult[] = [...reusableToolResults];
     const toolsCalled: string[] = [];
     const sourceLimitations: string[] = [];
     let answerStrategy: string | undefined;
-    for (const selection of selections) {
-      const result = await toolRegistry.execute(selection, {
-        principal: state.principal,
-        signal: state.signal,
-        requestId: state.requestId,
-        previousSelection: state.previousSelection,
-        maxContextChars: state.runtime.answer.maxContextChars ?? config.answerMaxContextChars,
-        catalog: state.catalog,
-        backendTools: state.backendTools,
-        progress: state.progress,
-        restore: (value) => {
-          const restoreValue = (item: unknown): unknown =>
-            typeof item === 'string'
-              ? privacy.restore(item)
-              : Array.isArray(item)
-                ? item.map(restoreValue)
-                : item && typeof item === 'object'
-                  ? Object.fromEntries(Object.entries(item).map(([key, child]) => [key, restoreValue(child)]))
-                  : item;
-          return restoreValue(value);
-        },
-      });
-      if (result.status !== 'executed')
+    let executionAttempts = 0;
+    for (const originalSelection of selections) {
+      for (let index = toolResults.length - 1; index >= 0; index--)
+        if ((toolResults[index]?.result as any)?.customToolId === originalSelection.id)
+          toolResults.splice(index, 1);
+      const selection = state.pendingToolCall?.toolId === originalSelection.id
+        ? {
+            ...originalSelection,
+            args: { ...state.pendingToolCall.args, ...(originalSelection.args as Record<string, unknown> ?? {}) },
+          }
+        : originalSelection;
+      let result: Awaited<ReturnType<typeof toolRegistry.execute>>;
+      executionAttempts++;
+      try {
+        result = await toolRegistry.execute(selection, {
+          principal: state.principal,
+          signal: state.signal,
+          requestId: state.requestId,
+          previousSelection: state.previousSelection,
+          maxContextChars: state.runtime.answer.maxContextChars ?? config.answerMaxContextChars,
+          catalog: state.catalog,
+          backendTools: state.backendTools,
+          progress: state.progress,
+          restore: (value) => {
+            const restoreValue = (item: unknown): unknown =>
+              typeof item === 'string'
+                ? privacy.restore(item)
+                : Array.isArray(item)
+                  ? item.map(restoreValue)
+                  : item && typeof item === 'object'
+                    ? Object.fromEntries(Object.entries(item).map(([key, child]) => [key, restoreValue(child)]))
+                    : item;
+            return restoreValue(value);
+          },
+        });
+      } catch (error) {
+        const recoverableFailure = error instanceof CustomToolError && (
+          ['NETWORK_ERROR', 'TIMEOUT'].includes(error.category) ||
+          (error.category === 'HTTP_STATUS' &&
+            (error.statusCode === 408 || error.statusCode === 429 || (error.statusCode ?? 0) >= 500))
+        );
+        if (!recoverableFailure) throw error;
+        sourceLimitations.push('An authorized tool could not retrieve data because the upstream service or network was unavailable.');
+        if (!recoveryUsed && executionAttempts < 5) {
+          recoveryUsed = true;
+          const category = (error as CustomToolError).category;
+          // The backend already exhausts its bounded network/timeout/502-504 retry policy.
+          const retrySafe = category === 'HTTP_STATUS' && [408, 500].includes((error as CustomToolError).statusCode ?? 0);
+          const recovery = await planner({
+            ...state,
+            llmCalls,
+            toolEvidence: [...(state.toolEvidence ?? []), ...cacheableToolEvidence(toolResults)],
+            recoveryContext: { category, failedToolId: originalSelection.id, retrySafe },
+          } as PlannerState);
+          llmCalls = recovery.llmCalls;
+          const nextSelections = plannedToolSelections(recovery.plan, state.message);
+          if (recovery.plan.recoveryAction === 'retry' && retrySafe &&
+            recovery.plan.operation === 'registered_tool' && recovery.plan.toolId === originalSelection.id) {
+            selections.push({ id: originalSelection.id, args: originalSelection.args });
+          } else if (recovery.plan.recoveryAction === 'alternative') {
+            const alternative = nextSelections.find((item) => item.id !== originalSelection.id);
+            if (alternative) selections.push(alternative);
+          }
+          plan = recovery.plan.operation === 'clarify' ? { operation: 'respond' } : recovery.plan;
+        }
+        continue;
+      }
+      if (result.status === 'unavailable') throw new CustomToolError('TOOL_UNAVAILABLE');
+      if (result.status !== 'executed') {
+        const missingFields = 'missingFields' in result && Array.isArray(result.missingFields)
+          ? result.missingFields
+          : [];
+        const question = result.status === 'invalid'
+          ? await createClarificationQuestion(state, missingFields)
+          : 'I could not safely select an available capability. Please clarify your request.';
+        const pendingToolCall: PendingToolCall | null = result.status === 'invalid'
+          ? (state.pendingToolCall?.attempts ?? 0) >= 1
+            ? null
+            : {
+              toolId: selection.id,
+              args: (selection.args && typeof selection.args === 'object' ? selection.args : {}) as Record<string, unknown>,
+              missingFields,
+              intent: state.pendingToolCall?.intent ?? state.message,
+              attempts: (state.pendingToolCall?.attempts ?? 0) + 1,
+            }
+          : null;
         return {
           plan: {
             operation: 'clarify',
-            reply:
-              result.status === 'invalid'
-                ? 'The selected tool needs valid arguments. Please clarify the requested filters or details.'
-                : 'I could not safely select an available capability. Please clarify your request.',
+            reply: question,
           },
-          toolResults: [],
-          toolsCalled: [],
+          pendingToolCall,
+          toolResults,
+          toolsCalled,
+          sourceLimitations,
+          answerStrategy,
+          llmCalls: state.llmCalls + (result.status === 'invalid' ? 1 : 0),
+          toolEvidence: cacheableToolEvidence(toolResults),
         };
+      }
       toolResults.push(result.result);
       toolsCalled.push(result.result.name);
       if (
@@ -207,7 +420,16 @@ export function createLangGraphOrchestrator(deps: {
         );
       answerStrategy = selections.length === 1 ? result.answerStrategy : undefined;
     }
-    return { toolResults, toolsCalled, answerStrategy, sourceLimitations };
+    return {
+      toolResults,
+      toolsCalled,
+      answerStrategy,
+      sourceLimitations,
+      pendingToolCall: null,
+      toolEvidence: cacheableToolEvidence(toolResults),
+      plan,
+      llmCalls,
+    };
   };
 
   const { evidenceCollection, sourceResolution, evidenceValidation } = createEvidencePreparationNodes({
@@ -234,9 +456,6 @@ export function createLangGraphOrchestrator(deps: {
       : claims.map((claim) => claim.text).join('\n\n');
     const answer = [
       body,
-      ...((state as any).missingInformation ?? []).map(
-        (value: string) => `Missing information: ${privacy.mask(value)}`,
-      ),
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -279,6 +498,7 @@ export function createLangGraphOrchestrator(deps: {
           : ('not_required' as const),
       outcome: state.outcome,
       contextRelevant: state.contextRelevant,
+        pendingToolCall: state.pendingToolCall,
     };
   };
 
@@ -318,6 +538,8 @@ export function createLangGraphOrchestrator(deps: {
         entities?: string[];
         sources?: Array<{ filename: string; sourceRef: string }>;
       };
+      pendingToolCall?: PendingToolCall | null;
+      toolEvidence?: CachedToolEvidence[];
     }): Promise<GraphResult> {
       const requestId = randomUUID();
       const state = await graph.invoke({
@@ -336,6 +558,9 @@ export function createLangGraphOrchestrator(deps: {
         contextRelevant: false,
         catalog: [],
         plan: undefined,
+        pendingToolCall: input.pendingToolCall ?? null,
+        recoveryContext: undefined,
+        toolEvidence: input.toolEvidence ?? [],
         toolResults: [],
         toolsCalled: [],
         sourceLimitations: [],
@@ -365,6 +590,8 @@ export function createLangGraphOrchestrator(deps: {
         citationValidation: state.citationValidation,
         verificationStatus: state.verificationStatus,
         outcome: state.outcome,
+        pendingToolCall: state.pendingToolCall,
+        toolEvidence: state.toolEvidence,
         executionStatus: 'completed',
         requestId,
         llmCalls: state.llmCalls,

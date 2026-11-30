@@ -32,7 +32,7 @@ async function main() {
   }
   app.enableShutdownHooks();
   await app.listen(config.port, config.apiHost);
-  console.log(`SitePilot starter: http://127.0.0.1:${config.port}`);
+  console.log(`SitePilot API listening on ${config.apiHost}:${config.port}`);
 }
 main().catch((error) => {
   console.error(error);

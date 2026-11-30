@@ -9,6 +9,7 @@ import {
 } from '../src/agent/langgraph-orchestrator.js';
 import { maskConversationForExternalGpt, maskForExternalGpt } from '../src/agent/external-gpt-policy.js';
 import { assertReadOnlyAtomicTool, type AtomicToolRegistration } from '../src/agent/atomic-tool-contract.js';
+import { CustomToolError } from '../src/agent/custom-http-tool.js';
 
 const principal = { userId: 'user-a', tenantId: 'tenant-a', authMethod: 'jwt' as const };
 const runtime = {
@@ -23,6 +24,8 @@ function models(
   inspectAnswer?: (messages: unknown[]) => void,
   route: 'conversation' | 'workspace' = 'conversation',
   inspectRouter?: (messages: unknown[]) => void,
+  contextRelevant = false,
+  inspectPlanner?: (messages: unknown[]) => void,
 ) {
   const router: RouterModel = {
     withStructuredOutput: () => ({
@@ -30,7 +33,7 @@ function models(
         count.router++;
         inspectRouter?.(messages);
         return {
-          parsed: { route, contextRelevant: false },
+          parsed: { route, contextRelevant },
           raw: { usage_metadata: { input_tokens: 2, output_tokens: 1 } },
         };
       },
@@ -38,8 +41,9 @@ function models(
   };
   const planner: PlannerModel = {
     withStructuredOutput: () => ({
-      invoke: async () => {
+      invoke: async (messages) => {
         count.planner++;
+        inspectPlanner?.(messages);
         return plan;
       },
     }),
@@ -163,9 +167,9 @@ test('structured Router decisions cover semantic, contextual, and multilingual r
     assert.match(routerPrompt, /custom_read/);
     assert.equal(count.router, 1);
     assert.equal(count.planner, sample.route === 'workspace' ? 1 : 0);
-    assert.equal(count.answer, sample.route === 'workspace' ? 0 : 1);
+    assert.equal(count.answer, 1);
     if (sample.route === 'conversation') assert.match(answerPrompt, /Read authorized project data/);
-    if (sample.route === 'workspace') assert.match(result.answer, /do not contain evidence/i);
+    if (sample.route === 'workspace') assert.match(result.answer, /authorized workspace sources/i);
   }
 });
 
@@ -214,13 +218,13 @@ test('planner selects and executes multiple dynamically catalogued tools with sc
       {
         id: 'source_alpha',
         description: 'Read the first authorized source',
-        input: { type: 'object', properties: { key: { type: 'string' } }, required: ['key'] },
+        input: { type: 'object', properties: { key: { type: 'string' } }, required: ['key'], additionalProperties: false },
         version: 1,
       },
       {
         id: 'source_beta',
         description: 'Read the second authorized source',
-        input: { type: 'object', properties: { key: { type: 'string' } }, required: ['key'] },
+        input: { type: 'object', properties: { key: { type: 'string' } }, required: ['key'], additionalProperties: false },
         version: 1,
       },
     ],
@@ -269,14 +273,13 @@ test('planner selects and executes multiple dynamically catalogued tools with sc
         withStructuredOutput: () => ({
           invoke: async (messages) => {
             answerPrompt = String((messages[1] as any).content);
-            const evidenceText = answerPrompt.split('Evidence Package: ')[1]!;
-            const evidence = JSON.parse(evidenceText) as Array<{ id: string }>;
+            const evidenceIds = [...answerPrompt.matchAll(/"id":"([TE]\d+)"/g)].map(([, id]) => id!);
             return {
               parsed: {
                 claims: [
                   {
                     text: 'Combined evidence from both sources.',
-                    evidenceIds: evidence.map(({ id }) => id),
+                    evidenceIds,
                   },
                 ],
                 missingInformation: [],
@@ -429,7 +432,7 @@ test('missing requested document source is reported without substituting another
     history: [],
     signal: new AbortController().signal,
   });
-  assert.equal(answerCalls, 0);
+  assert.equal(answerCalls, 1);
   assert.deepEqual(result.sources, []);
   assert.match(result.answer, /specifically requested file/);
   assert.match(result.answer, /did not substitute another source/);
@@ -576,8 +579,8 @@ test('missing authorized evidence returns safely without calling Answer Provider
     signal: new AbortController().signal,
   });
   assert.equal(result.citationValidation, 'no-evidence');
-  assert.match(result.answer, /do not contain evidence/i);
-  assert.deepEqual(count, { router: 1, planner: 1, answer: 0 });
+  assert.match(result.answer, /authorized workspace sources/i);
+  assert.deepEqual(count, { router: 1, planner: 1, answer: 1 });
 });
 
 test('deterministic document inventory preserves its source evidence relationship', async () => {
@@ -665,7 +668,17 @@ test('registered custom tools execute through the registry with current catalog 
   let execution: unknown;
   const backendTools = {
     catalog: async () => [
-      { id: toolId, description: 'Read authorized project data', input: { type: 'object' }, version: 3 },
+      {
+        id: toolId,
+        description: 'Read authorized project data',
+        input: {
+          type: 'object',
+          properties: { project: { type: 'string' } },
+          required: ['project'],
+          additionalProperties: false,
+        },
+        version: 3,
+      },
     ],
     execute: async (...args: unknown[]) => {
       execution = args;
@@ -694,6 +707,588 @@ test('registered custom tools execute through the registry with current catalog 
   assert.equal((execution as unknown[])[0] && ((execution as unknown[])[0] as any).id, toolId);
   assert.equal(((execution as unknown[])[4] as any).snapshotVersion, 3);
   assert.deepEqual(result.evidenceReferences[0]?.evidenceIds, ['T1']);
+  assert.deepEqual(result.toolEvidence[0]?.input, { project: 'alpha' });
+  assert.equal(result.toolEvidence[0]?.version, 3);
+  assert.ok(result.toolEvidence[0]?.capturedAt);
+});
+
+test('related follow-up reuses compatible prior Custom Tool evidence when no new call is needed', async () => {
+  const toolId = 'custom_department_hours';
+  let executions = 0;
+  let routerPrompt = '';
+  let plannerPrompt = '';
+  let answerPrompt = '';
+  const graph = createLangGraphOrchestrator({
+    typegraph: {} as any,
+    backendTools: {
+      catalog: async () => [{
+        id: toolId,
+        description: 'Read department overtime totals.',
+        input: { type: 'object', properties: {}, required: [], additionalProperties: false },
+        output: {
+          type: 'object',
+          properties: {
+            departments: {
+              type: 'array',
+              items: { type: 'object', properties: { totalHours: { type: 'number', 'x-sitepilot-security': 'aggregate' } } },
+            },
+          },
+        },
+        version: 2,
+      }],
+      execute: async () => { executions++; return {}; },
+    } as any,
+    principal,
+    runtime,
+    models: models(
+      { operation: 'respond' },
+      { claims: [{ text: 'Department A has the highest total overtime.', evidenceIds: ['T1'] }] },
+      undefined,
+      (messages) => { answerPrompt = JSON.stringify(messages); },
+      'workspace',
+      (messages) => { routerPrompt = JSON.stringify(messages); },
+      true,
+      (messages) => { plannerPrompt = JSON.stringify(messages); },
+    ),
+  });
+  const result = await graph.invoke({
+    message: 'Which department has the most overtime?',
+    history: [{ role: 'assistant', content: 'November 2026 results were retrieved.' }],
+    toolEvidence: [{
+      toolId,
+      version: 2,
+      input: { month: 11, year: 2026 },
+      data: { period: '2026-11', departments: [{ name: 'Department A', totalHours: 184 }] },
+      outputSchema: {
+        type: 'object',
+        properties: {
+          departments: {
+            type: 'array',
+            items: { type: 'object', properties: { totalHours: { type: 'number', 'x-sitepilot-security': 'aggregate' } } },
+          },
+        },
+      },
+      capturedAt: new Date().toISOString(),
+    }],
+    signal: new AbortController().signal,
+  });
+  assert.equal(executions, 0);
+  assert.match(routerPrompt, /custom_department_hours/);
+  assert.match(plannerPrompt, /custom_department_hours/);
+  assert.match(answerPrompt, /184/);
+  assert.equal(result.outcome, 'success');
+  assert.deepEqual(result.evidenceReferences[0]?.evidenceIds, ['T1']);
+});
+
+test('prior tool evidence is excluded after authorization loss or configuration version change', async () => {
+  const toolId = 'custom_private_metrics';
+  for (const catalog of [
+    [],
+    [{ id: toolId, description: 'Read private metrics.', input: { type: 'object', properties: {}, required: [], additionalProperties: false }, version: 2 }],
+  ]) {
+    let plannerPrompt = '';
+    const graph = createLangGraphOrchestrator({
+      typegraph: {} as any,
+      backendTools: { catalog: async () => catalog } as any,
+      principal,
+      runtime,
+      models: models(
+        { operation: 'respond', evidenceAssessment: { status: 'insufficient', evidenceIds: [], gaps: ['current authorized result'] } },
+        { claims: [] },
+        undefined,
+        undefined,
+        'workspace',
+        undefined,
+        true,
+        (messages) => { plannerPrompt = JSON.stringify(messages); },
+      ),
+    });
+    const result = await graph.invoke({
+      message: 'Use the previous result.',
+      history: [],
+      toolEvidence: [{
+        toolId,
+        version: 1,
+        input: {},
+        data: { total: 987654321 },
+        outputSchema: { type: 'object', properties: { total: { type: 'number', 'x-sitepilot-security': 'aggregate' } } },
+        capturedAt: new Date().toISOString(),
+      }],
+      signal: new AbortController().signal,
+    });
+    assert.equal(result.citationValidation, 'no-evidence');
+    assert.doesNotMatch(plannerPrompt, /987654321/);
+  }
+});
+
+test('an empty document search does not suppress a planned authorized Custom Tool call', async () => {
+  const toolId = 'custom_totals';
+  let executions = 0;
+  const graph = createLangGraphOrchestrator({
+    typegraph: { searchDocuments: async () => ({ hits: [] }) } as any,
+    backendTools: {
+      catalog: async () => [{
+        id: toolId,
+        description: 'Read department totals.',
+        input: { type: 'object', properties: {}, required: [], additionalProperties: false },
+        version: 1,
+      }],
+      execute: async () => { executions++; return { department: 'Department A', totalHours: 184 }; },
+    } as any,
+    principal,
+    runtime,
+    models: models(
+      { operation: 'registered_tool', toolId, args: {} },
+      { claims: [{ text: 'Department A has the most total overtime.', evidenceIds: ['T1'] }] },
+      undefined,
+      undefined,
+      'workspace',
+    ),
+  });
+  const result = await graph.invoke({
+    message: 'Which department has the most overtime?',
+    history: [],
+    signal: new AbortController().signal,
+  });
+  assert.equal(executions, 1);
+  assert.equal(result.outcome, 'success');
+  assert.match(result.answer, /Department A/);
+});
+
+test('Planner selects a distinct authorized measure when prior similar evidence is insufficient', async () => {
+  const priorTool = 'custom_limit_exceedances';
+  const totalTool = 'custom_total_hours';
+  let executionIds: string[] = [];
+  let plannerPrompt = '';
+  const modelSet = models(
+    { operation: 'registered_tool', toolId: totalTool, args: { year: 2026, month: 11 }, evidenceAssessment: {
+      status: 'partial', evidenceIds: ['prior-tool'], gaps: ['total overtime hours by department'],
+    } },
+    { claims: [{ text: 'Department A has the highest total overtime.', evidenceIds: ['T2'] }] },
+    undefined,
+    (messages) => { assert.ok(JSON.stringify(messages).includes('totalHours')); },
+    'workspace',
+    undefined,
+    true,
+    (messages) => { plannerPrompt = JSON.stringify(messages); },
+  );
+  const graph = createLangGraphOrchestrator({
+    typegraph: {} as any,
+    backendTools: {
+      catalog: async () => [
+        {
+          id: priorTool,
+          description: 'Count employees exceeding a configured threshold.',
+          input: { type: 'object', properties: {}, required: [], additionalProperties: false },
+          output: { type: 'object', properties: { count: { type: 'integer', 'x-sitepilot-security': 'aggregate' } } },
+          version: 1,
+        },
+        {
+          id: totalTool,
+          description: 'Calculate summed overtime hours for each department.',
+          input: {
+            type: 'object',
+            properties: { year: { type: 'integer' }, month: { type: 'integer' } },
+            required: ['year', 'month'],
+            additionalProperties: false,
+          },
+          output: { type: 'object', properties: { totalHours: { type: 'number', 'x-sitepilot-security': 'aggregate' } } },
+          version: 3,
+        },
+      ],
+      execute: async ({ id }: any) => {
+        executionIds.push(id);
+        return { totalHours: 184, department: 'Department A' };
+      },
+    } as any,
+    principal,
+    runtime,
+    models: modelSet,
+  });
+  const result = await graph.invoke({
+    message: 'Which department had the greatest total overtime hours?',
+    history: [{ role: 'assistant', content: 'The prior result counted employees over a limit.' }],
+    toolEvidence: [{
+      toolId: priorTool,
+      version: 1,
+      input: {},
+      data: { count: 12 },
+      outputSchema: { type: 'object', properties: { count: { type: 'integer', 'x-sitepilot-security': 'aggregate' } } },
+      capturedAt: new Date().toISOString(),
+    }],
+    signal: new AbortController().signal,
+  });
+  assert.deepEqual(executionIds, [totalTool]);
+  assert.match(plannerPrompt, /employees exceeding a configured threshold/);
+  assert.match(plannerPrompt, /summed overtime hours/);
+  assert.equal(result.outcome, 'success');
+});
+
+test('empty evidence triggers one bounded Planner re-evaluation before a final explanation', async () => {
+  const toolId = 'custom_lookup';
+  let plannerCalls = 0;
+  let executions = 0;
+  const modelSet = models(
+    { operation: 'respond' },
+    { claims: [{ text: 'The authorized lookup returned a result.', evidenceIds: ['T1'] }] },
+    undefined,
+  );
+  modelSet.planner = {
+    withStructuredOutput: () => ({
+      invoke: async () => {
+        plannerCalls++;
+        return plannerCalls === 1
+          ? { parsed: { operation: 'respond' } }
+          : { parsed: { operation: 'registered_tool', toolId, args: {}, recoveryAction: 'alternative' } };
+      },
+    }),
+  };
+  const graph = createLangGraphOrchestrator({
+    typegraph: {} as any,
+    backendTools: {
+      catalog: async () => [{ id: toolId, description: 'Look up authorized records.', input: { type: 'object', properties: {}, required: [], additionalProperties: false }, version: 1 }],
+      execute: async () => { executions++; return { found: true }; },
+    } as any,
+    principal,
+    runtime,
+    models: { ...modelSet, router: {
+      withStructuredOutput: () => ({ invoke: async () => ({ parsed: { route: 'workspace', contextRelevant: false } }) }),
+    } },
+  });
+  const result = await graph.invoke({ message: 'Check this workspace data.', history: [], signal: new AbortController().signal });
+  assert.equal(plannerCalls, 2);
+  assert.equal(executions, 1);
+  assert.equal(result.outcome, 'success');
+});
+
+test('recoverable tool failure receives one Planner recovery decision and cannot loop', async () => {
+  const first = 'custom_primary';
+  const second = 'custom_fallback';
+  let plannerCalls = 0;
+  let executions = 0;
+  const modelSet = models(
+    { operation: 'registered_tool', toolId: first, args: {} },
+    { claims: [{ text: 'The fallback returned Department A.', evidenceIds: ['T1'] }] },
+    undefined,
+    undefined,
+    'workspace',
+  );
+  modelSet.planner = {
+    withStructuredOutput: () => ({
+      invoke: async () => {
+        plannerCalls++;
+        return plannerCalls === 1
+          ? { parsed: { operation: 'registered_tool', toolId: first, args: {} } }
+          : { parsed: { operation: 'registered_tool', toolId: second, args: {}, recoveryAction: 'alternative' } };
+      },
+    }),
+  };
+  const graph = createLangGraphOrchestrator({
+    typegraph: {} as any,
+    backendTools: {
+      catalog: async () => [first, second].map((id) => ({ id, description: 'Read authorized department data.', input: { type: 'object', properties: {}, required: [], additionalProperties: false }, version: 1 })),
+      execute: async ({ id }: any) => {
+        executions++;
+        if (id === first || id === second) throw new CustomToolError('HTTP_STATUS', 503);
+      },
+    } as any,
+    principal,
+    runtime,
+    models: modelSet,
+  });
+  const result = await graph.invoke({ message: 'Read department data.', history: [], signal: new AbortController().signal });
+  assert.equal(plannerCalls, 2);
+  assert.equal(executions, 2);
+  assert.equal(result.outcome, 'empty');
+  assert.match(result.answer, /required source was unavailable/i);
+});
+
+test('Planner may request one additional retry only for an explicitly safe upstream status', async () => {
+  const toolId = 'custom_read_metric';
+  let plannerCalls = 0;
+  let executions = 0;
+  const modelSet = models(
+    { operation: 'registered_tool', toolId, args: { key: 'metric' } },
+    { claims: [{ text: 'The metric is 42.', evidenceIds: ['T1'] }] },
+    undefined,
+    undefined,
+    'workspace',
+  );
+  modelSet.planner = {
+    withStructuredOutput: () => ({
+      invoke: async () => {
+        plannerCalls++;
+        return plannerCalls === 1
+          ? { parsed: { operation: 'registered_tool', toolId, args: { key: 'metric' } } }
+          : { parsed: { operation: 'registered_tool', toolId, args: { key: 'changed' }, recoveryAction: 'retry' } };
+      },
+    }),
+  };
+  const graph = createLangGraphOrchestrator({
+    typegraph: {} as any,
+    backendTools: {
+      catalog: async () => [{ id: toolId, description: 'Read a metric.', input: { type: 'object', properties: { key: { type: 'string' } }, required: ['key'], additionalProperties: false }, version: 1 }],
+      execute: async ({ args }: any) => {
+        executions++;
+        assert.deepEqual(args, { key: 'metric' });
+        if (executions === 1) throw new CustomToolError('HTTP_STATUS', 500);
+        return { value: 42 };
+      },
+    } as any,
+    principal,
+    runtime,
+    models: modelSet,
+  });
+  const result = await graph.invoke({ message: 'Read the metric.', history: [], signal: new AbortController().signal });
+  assert.equal(plannerCalls, 2);
+  assert.equal(executions, 2);
+  assert.equal(result.outcome, 'success');
+});
+
+test('failed later tool recovers with an alternate capability and preserves earlier evidence', async () => {
+  const summary = 'custom_summary';
+  const unavailable = 'custom_primary_detail';
+  const fallback = 'custom_secondary_detail';
+  const executed: string[] = [];
+  let plannerCalls = 0;
+  let answerPrompt = '';
+  const modelSet = models(
+    { operation: 'sequence', steps: [
+      { operation: 'registered_tool', toolId: summary, args: {} },
+      { operation: 'registered_tool', toolId: unavailable, args: {} },
+    ] },
+    { claims: [{ text: 'The summary and fallback detail support this result.', evidenceIds: ['T1', 'T2'] }] },
+    undefined,
+    (messages) => { answerPrompt = JSON.stringify(messages); },
+    'workspace',
+  );
+  modelSet.planner = {
+    withStructuredOutput: () => ({
+      invoke: async () => {
+        plannerCalls++;
+        return plannerCalls === 1
+          ? { parsed: { operation: 'sequence', steps: [
+              { operation: 'registered_tool', toolId: summary, args: {} },
+              { operation: 'registered_tool', toolId: unavailable, args: {} },
+            ] } }
+          : { parsed: { operation: 'registered_tool', toolId: fallback, args: {}, recoveryAction: 'alternative' } };
+      },
+    }),
+  };
+  const graph = createLangGraphOrchestrator({
+    typegraph: {} as any,
+    backendTools: {
+      catalog: async () => [summary, unavailable, fallback].map((id) => ({ id, description: `Read ${id}.`, input: { type: 'object', properties: {}, required: [], additionalProperties: false }, version: 1 })),
+      execute: async ({ id }: any) => {
+        executed.push(id);
+        if (id === unavailable) throw new CustomToolError('HTTP_STATUS', 503);
+        return { summary: 'period totals', value: id === summary ? 3 : 8 };
+      },
+    } as any,
+    principal,
+    runtime,
+    models: modelSet,
+  });
+  const result = await graph.invoke({ message: 'Combine available details.', history: [], signal: new AbortController().signal });
+  assert.deepEqual(executed, [summary, unavailable, fallback]);
+  assert.equal(plannerCalls, 2);
+  assert.match(answerPrompt, /period totals/);
+  assert.equal(result.outcome, 'success');
+  assert.deepEqual(result.evidenceReferences[0]?.evidenceIds, ['T1', 'T2']);
+});
+
+test('custom tool missing required fields returns a clarification and durable pending call without executing', async () => {
+  const toolId = 'custom_overtime';
+  let executions = 0;
+  const events: Array<{ name: string; data: Record<string, unknown> }> = [];
+  const modelSet = models(
+    { operation: 'registered_tool', toolId, args: {} },
+    { claims: [] },
+    undefined,
+    undefined,
+    'workspace',
+  );
+  let plannerCalls = 0;
+  modelSet.planner = {
+    withStructuredOutput: () => ({
+      invoke: async () => {
+        plannerCalls++;
+        return plannerCalls === 1
+          ? { parsed: { operation: 'registered_tool', toolId, args: {} } }
+          : { parsed: { question: 'Hangi yıl ve ay için fazla mesai verilerini incelemek istiyorsunuz?' } };
+      },
+    }),
+  };
+  const graph = createLangGraphOrchestrator({
+    typegraph: {} as any,
+    backendTools: {
+      catalog: async () => [{
+        id: toolId,
+        description: 'Retrieve department overtime totals by year and month.',
+        input: {
+          type: 'object',
+          properties: { year: { type: 'integer' }, month: { type: 'integer', minimum: 1, maximum: 12 } },
+          required: ['year', 'month'],
+          additionalProperties: false,
+        },
+        version: 1,
+      }],
+      execute: async () => { executions++; return {}; },
+    } as any,
+    principal,
+    runtime,
+    progress: async (name, data) => { events.push({ name, data }); },
+    models: modelSet,
+  });
+  const result = await graph.invoke({
+    message: 'En fazla fazla mesai yapılan departman hangisi?',
+    history: [],
+    signal: new AbortController().signal,
+  });
+  assert.equal(executions, 0);
+  assert.equal(result.outcome, 'clarification');
+  assert.deepEqual(result.pendingToolCall?.missingFields, ['year', 'month']);
+  assert.equal(result.pendingToolCall?.toolId, toolId);
+  assert.ok(events.some((event) => event.name === 'clarification_required'));
+  assert.equal(result.answer, 'Hangi yıl ve ay için fazla mesai verilerini incelemek istiyorsunuz?');
+  assert.equal(events.find((event) => event.name === 'clarification_required')?.data.question, result.answer);
+});
+
+test('a follow-up fills pending arguments, revalidates, and completes the same custom tool', async () => {
+  const toolId = 'custom_overtime';
+  let executionArgs: unknown;
+  const graph = createLangGraphOrchestrator({
+    typegraph: {} as any,
+    backendTools: {
+      catalog: async () => [{
+        id: toolId,
+        description: 'Retrieve department overtime totals by year and month.',
+        input: {
+          type: 'object',
+          properties: { year: { type: 'integer' }, month: { type: 'integer', minimum: 1, maximum: 12 } },
+          required: ['year', 'month'],
+          additionalProperties: false,
+        },
+        version: 1,
+      }],
+      execute: async ({ args }: any) => { executionArgs = args; return { department: 'Engineering' }; },
+    } as any,
+    principal,
+    runtime,
+    models: models(
+      { operation: 'registered_tool', toolId, args: { month: 11 } },
+      { claims: [{ text: 'Engineering had the most overtime.', evidenceIds: ['T1'] }] },
+      undefined,
+      undefined,
+      'workspace',
+    ),
+  });
+  const result = await graph.invoke({
+    message: 'Kasım 2026',
+    history: [{ role: 'assistant', content: 'Which year and month?' }],
+    pendingToolCall: {
+      toolId,
+      args: { year: 2026 },
+      missingFields: ['month'],
+      intent: 'Find the department with most overtime.',
+      attempts: 1,
+    },
+    signal: new AbortController().signal,
+  });
+  assert.deepEqual(executionArgs, { year: 2026, month: 11 });
+  assert.equal(result.pendingToolCall, null);
+  assert.deepEqual(result.toolsCalled, [toolId]);
+  assert.equal(result.outcome, 'success');
+});
+
+test('a missing argument in a later tool keeps earlier successful tool evidence in graph state', async () => {
+  const first = 'custom_summary';
+  const second = 'custom_timeseries';
+  const graph = createLangGraphOrchestrator({
+    typegraph: {} as any,
+    backendTools: {
+      catalog: async () => [
+        {
+          id: first,
+          description: 'Read the authorized summary.',
+          input: { type: 'object', properties: {}, required: [], additionalProperties: false },
+          version: 1,
+        },
+        {
+          id: second,
+          description: 'Read monthly metrics.',
+          input: {
+            type: 'object',
+            properties: { month: { type: 'integer' } },
+            required: ['month'],
+            additionalProperties: false,
+          },
+          version: 1,
+        },
+      ],
+      execute: async ({ id }: any) => ({ id, value: 1 }),
+    } as any,
+    principal,
+    runtime,
+    models: models(
+      {
+        operation: 'sequence',
+        steps: [
+          { operation: 'registered_tool', toolId: first, args: {} },
+          { operation: 'registered_tool', toolId: second, args: {} },
+        ],
+      },
+      { claims: [] },
+      undefined,
+      undefined,
+      'workspace',
+    ),
+  });
+  const result = await graph.invoke({
+    message: 'Compare the summary with monthly metrics.',
+    history: [],
+    signal: new AbortController().signal,
+  });
+  assert.deepEqual(result.toolsCalled, [first]);
+  assert.equal(result.outcome, 'clarification');
+  assert.equal(result.pendingToolCall?.toolId, second);
+});
+
+test('upstream failures get a safe answer while auth and permission failures are never treated as missing arguments', async () => {
+  const toolId = 'custom_overtime';
+  for (const category of ['HTTP_STATUS', 'HTTP_STATUS_401', 'NETWORK_ERROR', 'TIMEOUT', 'PER_USER_CREDENTIAL_REQUIRED', 'TOOL_ACCESS_DENIED']) {
+    const events: string[] = [];
+    const graph = createLangGraphOrchestrator({
+      typegraph: {} as any,
+      backendTools: {
+        catalog: async () => [{ id: toolId, description: 'Retrieve overtime.', input: { type: 'object', properties: {}, required: [], additionalProperties: false }, version: 1 }],
+        execute: async () => {
+          throw new CustomToolError(category.startsWith('HTTP_STATUS') ? 'HTTP_STATUS' : category, category === 'HTTP_STATUS' ? 500 : category === 'HTTP_STATUS_401' ? 401 : undefined);
+        },
+      } as any,
+      principal,
+      runtime,
+      progress: async (name) => { events.push(name); },
+      models: models(
+        { operation: 'registered_tool', toolId, args: {} },
+        { claims: [] },
+        undefined,
+        undefined,
+        'workspace',
+      ),
+    });
+    if (['HTTP_STATUS', 'NETWORK_ERROR', 'TIMEOUT'].includes(category)) {
+      const result = await graph.invoke({ message: 'Get overtime totals', history: [], signal: new AbortController().signal });
+      assert.equal(result.outcome, 'empty');
+      assert.match(result.answer, /required source was unavailable/i);
+    } else {
+      await assert.rejects(
+        graph.invoke({ message: 'Get overtime totals', history: [], signal: new AbortController().signal }),
+        new RegExp(category === 'HTTP_STATUS_401' ? 'HTTP_STATUS' : category),
+      );
+    }
+    assert.ok(!events.includes('clarification_required'), category);
+  }
 });
 
 test('unregistered tools and invalid built-in arguments fail closed before execution', async () => {
@@ -717,12 +1312,14 @@ test('unregistered tools and invalid built-in arguments fail closed before execu
       'workspace',
     ),
   });
-  const unauthorizedResult = await unauthorized.invoke({
-    message: 'Read restricted data',
-    history: [],
-    signal: new AbortController().signal,
-  });
-  assert.match(unauthorizedResult.answer, /available capability/i);
+  await assert.rejects(
+    unauthorized.invoke({
+      message: 'Read restricted data',
+      history: [],
+      signal: new AbortController().signal,
+    }),
+    /TOOL_UNAVAILABLE/,
+  );
   assert.equal(customExecuted, false);
 
   const invalid = createLangGraphOrchestrator({
@@ -751,7 +1348,7 @@ test('unregistered tools and invalid built-in arguments fail closed before execu
     history: [],
     signal: new AbortController().signal,
   });
-  assert.match(invalidResult.answer, /valid arguments/i);
+  assert.match(invalidResult.answer, /valid values|valid arguments/i);
   assert.equal(aggregateCalls, 0);
 });
 

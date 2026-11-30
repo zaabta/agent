@@ -4,6 +4,8 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import type { AuthPrincipal } from '../auth/auth.types.js';
 import type { StructuredSelection } from './structured-selection.js';
 import { extractDecisionSentences, MAX_CONVERSATION_EVIDENCE_REFERENCES } from './conversation-context.js';
+import type { CachedToolEvidence } from './tool-registry.js';
+import { decryptCredential, encryptCredential } from '../llm-admin/provider-credentials.js';
 
 export const CONVERSATION_CONTEXT_LIMITS = {
   evidenceReferences: MAX_CONVERSATION_EVIDENCE_REFERENCES,
@@ -28,6 +30,7 @@ type ConversationContextRow = {
   entities: Prisma.JsonValue;
   decisions: Prisma.JsonValue;
   activeSelection: Prisma.JsonValue | null;
+  pendingToolCall: Prisma.JsonValue | null;
   summary: string | null;
 };
 
@@ -57,13 +60,109 @@ const boundedSummary = (previous: string | null, entries: string[]): string => {
 export class ConversationContextService {
   constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
 
-  load(conversationId: string, principal: AuthPrincipal) {
-    return (
+  async load(conversationId: string, principal: AuthPrincipal) {
+    const context = await (
       this.prisma.conversationContext?.findFirst({
         where: { conversationId, tenantId: principal.tenantId, ownerId: principal.userId },
-        select: { evidenceRefs: true, entities: true, decisions: true, activeSelection: true, summary: true },
+        select: {
+          evidenceRefs: true,
+          entities: true,
+          decisions: true,
+          activeSelection: true,
+          summary: true,
+        },
       }) ?? Promise.resolve(null)
     );
+    if (!context) return null;
+    if (typeof (this.prisma as any).$queryRaw === 'function') {
+      const rows = await (this.prisma as any).$queryRaw(
+        Prisma.sql`SELECT "pending_tool_call", "tool_evidence" FROM "conversation_contexts" WHERE "conversation_id" = ${conversationId}::uuid AND "tenant_id" = ${principal.tenantId} AND "owner_id" = ${principal.userId}`,
+      ) as Array<{ pending_tool_call: unknown; tool_evidence: unknown }>;
+      return {
+        ...context,
+        pendingToolCall: rows[0]?.pending_tool_call ?? null,
+        toolEvidence: this.decryptToolEvidence(rows[0]?.tool_evidence),
+      };
+    }
+    return {
+      ...context,
+      pendingToolCall: (context as any).pendingToolCall ?? null,
+      toolEvidence: this.decryptToolEvidence((context as any).toolEvidence),
+    };
+  }
+
+  async setPendingToolCall(
+    conversationId: string,
+    principal: AuthPrincipal,
+    pendingToolCall: Prisma.InputJsonValue | null,
+  ): Promise<void> {
+    const rawDb = this.prisma as any;
+    if (typeof rawDb.$executeRaw === 'function') {
+      const changed = await rawDb.$executeRaw(
+        Prisma.sql`UPDATE "conversation_contexts" SET "pending_tool_call" = ${pendingToolCall === null ? null : JSON.stringify(pendingToolCall)}::jsonb WHERE "conversation_id" = ${conversationId}::uuid AND "tenant_id" = ${principal.tenantId} AND "owner_id" = ${principal.userId}`,
+      );
+      if (changed !== 1) throw new Error('CONVERSATION_CONTEXT_SCOPE_MISMATCH');
+      return;
+    }
+    const model = this.prisma.conversationContext;
+    if (!model?.upsert) return;
+    const scope = { conversationId, tenantId: principal.tenantId, ownerId: principal.userId };
+    const existing = await model.findFirst({ where: { conversationId } });
+    if (existing && (existing.tenantId !== principal.tenantId || existing.ownerId !== principal.userId))
+      throw new Error('CONVERSATION_CONTEXT_SCOPE_MISMATCH');
+    await (model as any).upsert({
+      where: { conversationId },
+      create: { ...scope, pendingToolCall: pendingToolCall ?? Prisma.DbNull },
+      update: { pendingToolCall: pendingToolCall ?? Prisma.DbNull },
+    });
+  }
+
+  async setToolEvidence(
+    conversationId: string,
+    principal: AuthPrincipal,
+    toolEvidence: CachedToolEvidence[],
+  ): Promise<void> {
+    const encryptedToolEvidence = {
+      version: 1,
+      ...encryptCredential(JSON.stringify(toolEvidence)),
+    };
+    const rawDb = this.prisma as any;
+    if (typeof rawDb.$executeRaw === 'function') {
+      const changed = await rawDb.$executeRaw(
+        Prisma.sql`UPDATE "conversation_contexts" SET "tool_evidence" = ${JSON.stringify(encryptedToolEvidence)}::jsonb WHERE "conversation_id" = ${conversationId}::uuid AND "tenant_id" = ${principal.tenantId} AND "owner_id" = ${principal.userId}`,
+      );
+      if (changed !== 1) throw new Error('CONVERSATION_CONTEXT_SCOPE_MISMATCH');
+      return;
+    }
+    const model = this.prisma.conversationContext;
+    if (!model?.upsert) return;
+    const scope = { conversationId, tenantId: principal.tenantId, ownerId: principal.userId };
+    const existing = await model.findFirst({ where: { conversationId } });
+    if (existing && (existing.tenantId !== principal.tenantId || existing.ownerId !== principal.userId))
+      throw new Error('CONVERSATION_CONTEXT_SCOPE_MISMATCH');
+    await (model as any).upsert({
+      where: { conversationId },
+      create: { ...scope, toolEvidence: encryptedToolEvidence as Prisma.InputJsonValue },
+      update: { toolEvidence: encryptedToolEvidence as Prisma.InputJsonValue },
+    });
+  }
+
+  private decryptToolEvidence(value: unknown): CachedToolEvidence[] {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
+    const encrypted = value as { version?: unknown; ciphertext?: unknown; iv?: unknown; authTag?: unknown };
+    if (
+      encrypted.version !== 1 ||
+      typeof encrypted.ciphertext !== 'string' ||
+      typeof encrypted.iv !== 'string' ||
+      typeof encrypted.authTag !== 'string'
+    )
+      return [];
+    try {
+      const parsed: unknown = JSON.parse(decryptCredential(encrypted as { ciphertext: string; iv: string; authTag: string }));
+      return Array.isArray(parsed) ? parsed as CachedToolEvidence[] : [];
+    } catch {
+      return [];
+    }
   }
 
   async saveTurn(

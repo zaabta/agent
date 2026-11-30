@@ -111,17 +111,19 @@ export class AuthController {
     response.setHeader('Set-Cookie', this.auth.clearRefreshCookie());
   }
 
-  private publicTokens(tokens: {
+  private async publicTokens(tokens: {
     accessToken: string;
     tokenType: string;
     expiresIn: number;
     user: { id: string; username: string; displayName: string | null } | null;
   }) {
+    const tenant = tokens.user ? await this.auth.tokenTenant(tokens.user.id) : undefined;
     return {
       accessToken: tokens.accessToken,
       tokenType: tokens.tokenType,
       expiresIn: tokens.expiresIn,
       user: tokens.user,
+      ...(tenant ? { tenant } : {}),
     };
   }
 

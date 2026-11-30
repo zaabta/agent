@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BackendTools } from '../src/agent/backend-tools.js';
+import { BackendTools, retryTransientCustomGet } from '../src/agent/backend-tools.js';
+import { CustomToolError } from '../src/agent/custom-http-tool.js';
+import { createAgentToolRegistry } from '../src/agent/tool-registry.js';
 import type { PrismaService } from '../src/prisma/prisma.service.js';
 import { decryptCredential, encryptCredential } from '../src/llm-admin/provider-credentials.js';
 
@@ -55,6 +57,100 @@ const profileModel = {
       ? crmProfile
       : null,
 };
+
+test('custom tool execution history receives the owning conversation and turn identifiers', async () => {
+  let received: any;
+  const backendTools = {
+    catalog: async () => [{
+      id: `custom_${toolId.replaceAll('-', '')}`,
+      name: 'customer_search',
+      description: 'Search customers',
+      input: { type: 'object', properties: {}, additionalProperties: true },
+      version: 4,
+    }],
+    execute: async (...args: any[]) => { received = args; return { ok: true }; },
+  };
+  const registry = createAgentToolRegistry({
+    typegraph: {} as any,
+    backendTools: backendTools as any,
+    executionContext: { conversationId: 'conversation-1', logicalRequestId: 'turn-1' },
+  });
+  const catalog = await registry.catalog(principal);
+  const result = await registry.execute(
+    { id: `custom_${toolId.replaceAll('-', '')}`, args: {} },
+    {
+      principal,
+      signal: AbortSignal.timeout(1000),
+      requestId: 'graph-request-id',
+      maxContextChars: 1000,
+      catalog,
+      backendTools: backendTools as any,
+      restore: (value) => value,
+    },
+  );
+  assert.equal(result.status, 'executed');
+  assert.deepEqual(received[4], {
+    snapshotVersion: 4,
+    conversationId: 'conversation-1',
+    logicalRequestId: 'turn-1',
+  });
+});
+
+test('custom JSON Schema rejects missing required arguments before HTTP execution', async () => {
+  let executionCount = 0;
+  const toolName = `custom_${toolId.replaceAll('-', '')}`;
+  const backendTools = {
+    catalog: async () => [{
+      id: toolName,
+      description: 'Retrieve monthly overtime totals',
+      input: {
+        type: 'object',
+        properties: { year: { type: 'integer' }, month: { type: 'integer', minimum: 1, maximum: 12 } },
+        required: ['year', 'month'],
+        additionalProperties: false,
+      },
+      version: 4,
+    }],
+    execute: async () => { executionCount++; return {}; },
+  };
+  const registry = createAgentToolRegistry({ typegraph: {} as any, backendTools: backendTools as any });
+  const catalog = await registry.catalog(principal);
+  const result = await registry.execute(
+    { id: toolName, args: {} },
+    {
+      principal,
+      signal: AbortSignal.timeout(1000),
+      requestId: 'request-a',
+      maxContextChars: 1000,
+      catalog,
+      backendTools: backendTools as any,
+      restore: (value) => value,
+    },
+  );
+  assert.deepEqual(result, { status: 'invalid', missingFields: ['year', 'month'] });
+  assert.equal(executionCount, 0);
+});
+
+test('custom GET retries only temporary upstream failures with a bounded attempt count', async () => {
+  let attempts = 0;
+  const result = await retryTransientCustomGet(async () => {
+    attempts++;
+    if (attempts < 3) throw new CustomToolError('HTTP_STATUS', 503);
+    return 'ok';
+  }, new AbortController().signal);
+  assert.equal(result, 'ok');
+  assert.equal(attempts, 3);
+
+  attempts = 0;
+  await assert.rejects(
+    retryTransientCustomGet(async () => {
+      attempts++;
+      throw new CustomToolError('HTTP_STATUS', 400);
+    }, new AbortController().signal),
+    /HTTP_STATUS/,
+  );
+  assert.equal(attempts, 1);
+});
 
 test('custom catalog discovers enabled integrations independently of request keywords', async () => {
   const rows = [

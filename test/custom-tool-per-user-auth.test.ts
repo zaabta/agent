@@ -119,8 +119,12 @@ test('expired per-user OAuth credentials rotate under the refresh lease', async 
       findUnique: async () => ({
         enabled: true,
         authStrategy: 'OAUTH2_REFRESH',
+        baseUrl: 'https://8.8.8.8/',
         tokenUrl: 'https://8.8.8.8/token',
         clientId: 'client',
+        allowLocalHttp: false,
+        privateNetworkAccess: false,
+        privateDestinationAddresses: [],
       }),
     },
   };

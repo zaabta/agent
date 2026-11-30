@@ -1,7 +1,6 @@
 import { HttpException, Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { UnrecoverableError, Worker, type Job } from 'bullmq';
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { config } from '../config.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { TypegraphService, type TypegraphIngestProgress } from '../typegraph/typegraph.service.js';
@@ -20,7 +19,7 @@ function isTransientFailure(error: unknown): boolean {
     return true;
   const current = error as { status?: number; statusCode?: number; code?: string; cause?: unknown } | null;
   const status = current?.status ?? current?.statusCode;
-  if (status === 408 || status === 425 || status === 429 || (typeof status === 'number' && status >= 500))
+  if (status === 0 || status === 408 || status === 425 || status === 429 || (typeof status === 'number' && status >= 500))
     return true;
   const code = current?.code ?? '';
   if (
@@ -79,7 +78,7 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
       this.logger.error(`Document worker transport error: ${error.message}`),
     );
     this.worker.on('completed', (job) => {
-      if (!job.data.versionId) void this.storage.cleanup(job.data.storageKey).catch(() => undefined);
+      if (!job.data.versionId) void this.storage.remove(job.data.storageProvider, job.data.storageKey).catch(() => undefined);
     });
   }
 
@@ -181,18 +180,16 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
           where: { documentId: data.documentId, tenantId: data.tenantId },
         });
       }
-      if (!data.versionId) await this.storage.cleanup(data.storageKey);
+      if (!data.versionId) await this.storage.remove(data.storageProvider, data.storageKey);
       if (state?.deleteRequested) {
         await this.typegraph
           .deleteDocumentScope(data.documentId, undefined, data.tenantId, data.userId)
           .catch(() => undefined);
         const versionFiles = await this.prisma.appDocumentVersion.findMany({
           where: { documentId: data.documentId, tenantId: data.tenantId },
-          select: { storageKey: true },
+          select: { storageKey: true, storageProvider: true },
         });
-        await Promise.all(
-          versionFiles.map((file) => this.storage.cleanup(file.storageKey).catch(() => undefined)),
-        );
+        await Promise.all(versionFiles.map((file) => this.storage.remove(file.storageProvider, file.storageKey)));
         await this.prisma.appDocument.deleteMany({ where: { id: data.documentId, tenantId: data.tenantId } });
       }
     };
@@ -202,8 +199,8 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
     }
 
     await this.stage(job, 'verification', attempt);
-    const path = this.storage.pathFor(data.storageKey);
-    const buffer = await readFile(path);
+    const stored = await this.storage.downloadFile(data.storageProvider, data.storageKey);
+    const buffer = stored.content;
     if (
       buffer.length !== data.fileSize ||
       createHash('sha256').update(buffer).digest('hex') !== data.checksum
@@ -572,6 +569,10 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
                 activeVersionId: data.versionId,
                 filename: version!.filename,
                 fileType: version!.filename.split('.').at(-1) || 'unknown',
+                mimeType: version!.mimeType,
+                storageProvider: version!.storageProvider,
+                storageFolder: version!.storageFolder,
+                storageStatus: version!.storageStatus,
                 fileSize: version!.fileSize,
                 status: 'ready',
                 stage: 'completed',
@@ -847,7 +848,7 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
             },
           })
           .catch(() => undefined);
-        await this.storage.cleanup(job.data.storageKey).catch(() => undefined);
+        await this.storage.remove(job.data.storageProvider, job.data.storageKey).catch(() => undefined);
       }
       if (current.deleteRequested) {
         await this.typegraph
@@ -856,12 +857,15 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
         const versionFiles = await this.prisma.appDocumentVersion
           .findMany({
             where: { documentId: job.data.documentId, tenantId: job.data.tenantId },
-            select: { storageKey: true },
+            select: { storageKey: true, storageProvider: true },
           })
           .catch(() => []);
-        await Promise.all(
-          versionFiles.map((file) => this.storage.cleanup(file.storageKey).catch(() => undefined)),
-        );
+        try {
+          await Promise.all(versionFiles.map((file) => this.storage.remove(file.storageProvider, file.storageKey)));
+        } catch {
+          this.logger.error(`Document ${job.data.documentId} remains pending deletion because storage cleanup failed`);
+          return;
+        }
         await this.prisma.appDocument
           .deleteMany({ where: { id: job.data.documentId, tenantId: job.data.tenantId } })
           .catch(() => undefined);
@@ -935,7 +939,7 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
         await this.prisma.appDocumentCell
           .deleteMany({ where: { documentId: job.data.documentId, tenantId: job.data.tenantId } })
           .catch(() => undefined);
-        await this.storage.cleanup(job.data.storageKey).catch(() => undefined);
+        await this.storage.remove(job.data.storageProvider, job.data.storageKey).catch(() => undefined);
       }
     }
     this.logger.warn(`Document job ${job.id} ${terminal ? 'failed permanently' : 'will retry'} (${code})`);

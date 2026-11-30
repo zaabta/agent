@@ -6,6 +6,7 @@ import { DocumentsModule } from './documents/documents.module.js';
 import { AgentModule } from './agent/agent.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { LlmAdminModule } from './llm-admin/llm-admin.module.js';
+import { McpServerModule } from './mcp-server/mcp-server.module.js';
 
 @Controller()
 @ApiTags('system')
@@ -38,7 +39,7 @@ class HealthController {
 }
 
 @Module({
-  imports: [PrismaModule, TypegraphModule, AuthModule, DocumentsModule, AgentModule, LlmAdminModule],
+  imports: [PrismaModule, TypegraphModule, AuthModule, DocumentsModule, AgentModule, LlmAdminModule, McpServerModule],
   controllers: [HealthController],
 })
 export class AppModule {}

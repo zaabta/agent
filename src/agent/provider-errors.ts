@@ -517,6 +517,8 @@ export function safeAgentFailure(value: unknown):
       ...(value.context.telemetry ? { telemetry: value.context.telemetry } : {}),
     };
   for (const error of errorChain(value)) {
+    if (error.name === 'CustomToolError' && typeof error.category === 'string')
+      return { code: 'TOOL_EXECUTION_FAILED', retryable: false };
     if (
       error.name === 'AgentRequestFailure' &&
       Object.hasOwn(

@@ -206,6 +206,12 @@ export class AuthService implements OnModuleDestroy {
     };
   }
 
+  async tokenTenant(userId: string) {
+    const tenantId = this.companyWorkspaceId();
+    const user = await this.currentUser(userId, tenantId);
+    return { id: tenantId, role: user.role ?? 'MEMBER' };
+  }
+
   refreshCookie(token: string, production = process.env.NODE_ENV === 'production') {
     return `${REFRESH_COOKIE}=${encodeURIComponent(token)}; HttpOnly; Path=/api/auth; SameSite=Strict; Max-Age=${REFRESH_TTL_DAYS * 86400}${production ? '; Secure' : ''}`;
   }

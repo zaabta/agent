@@ -37,6 +37,10 @@ export type RegisteredToolEvidence = {
   requestId: string;
   toolId: string;
   version?: number;
+  input?: unknown;
+  inputSchema?: unknown;
+  capturedAt?: string;
+  outputSchema?: unknown;
   data: unknown;
 };
 export type StructuredEvidence = {
@@ -96,7 +100,7 @@ export type EvidencePreparationResult = { readiness: EvidenceReadiness; issues: 
 export function createEvidencePackage(input: {
   requestId: string;
   scope: EvidenceScope;
-  toolResults: Array<{ name: string; result: any; input?: unknown }>;
+  toolResults: Array<{ name: string; result: any; input?: unknown; inputSchema?: unknown; outputSchema?: unknown; capturedAt?: string }>;
   history: ContextTurn[];
 }): AgentEvidencePackage {
   const items: AgentEvidence[] = [];
@@ -136,6 +140,10 @@ export function createEvidencePackage(input: {
         requestId: input.requestId,
         toolId: result.customToolId,
         ...(Number.isInteger(result.configurationVersion) ? { version: result.configurationVersion } : {}),
+        ...(entry.input !== undefined || result.input !== undefined ? { input: entry.input ?? result.input } : {}),
+        ...(entry.inputSchema ?? result.inputSchema ? { inputSchema: entry.inputSchema ?? result.inputSchema } : {}),
+        ...(typeof entry.capturedAt === 'string' ? { capturedAt: entry.capturedAt } : {}),
+        ...(entry.outputSchema ?? result.outputSchema ? { outputSchema: entry.outputSchema ?? result.outputSchema } : {}),
         data: result.data,
       });
       continue;
@@ -193,6 +201,10 @@ export function createEvidencePackage(input: {
         requestId: input.requestId,
         toolId: typeof result?.customToolId === 'string' ? result.customToolId : entry.name,
         ...(Number.isInteger(result?.configurationVersion) ? { version: result.configurationVersion } : {}),
+        ...(entry.input !== undefined ? { input: entry.input } : {}),
+        ...(entry.inputSchema ?? result?.inputSchema ? { inputSchema: entry.inputSchema ?? result.inputSchema } : {}),
+        ...(typeof entry.capturedAt === 'string' ? { capturedAt: entry.capturedAt } : {}),
+        ...(entry.outputSchema ?? result?.outputSchema ? { outputSchema: entry.outputSchema ?? result.outputSchema } : {}),
         data: Object.hasOwn(result ?? {}, 'data') ? result.data : result,
       });
     }

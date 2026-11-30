@@ -9,6 +9,7 @@ import {
   Param,
   Post,
   Query,
+  Res,
   UploadedFile,
   UploadedFiles,
   UseGuards,
@@ -21,6 +22,7 @@ import { extname, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type {} from 'multer';
 import type { Express } from 'express';
+import type { Response } from 'express';
 import {
   ApiBearerAuth,
   ApiBody,
@@ -125,6 +127,28 @@ export class DocumentsController {
   })
   list(@CurrentPrincipal() principal: AuthPrincipal, @Query() query: Record<string, unknown>) {
     return this.documents.list(principal.tenantId, parseDocumentListQuery(query));
+  }
+  @Get('storage/health')
+  @ApiOperation({ summary: 'Check authenticated DTOS storage connectivity' })
+  storageHealth() { return this.storage.healthCheck(); }
+  @Get(':id/content')
+  @ApiOperation({ summary: 'Stream an authorized original document or its selected version' })
+  async content(
+    @Param('id') id: string,
+    @Query('versionId') versionId: string | undefined,
+    @Query('download') download: string | undefined,
+    @CurrentPrincipal() principal: AuthPrincipal,
+    @Res() response: Response,
+  ) {
+    if (!validUuid(id) || (versionId && !validUuid(versionId))) throw new BadRequestException('INVALID_DOCUMENT_ID');
+    const item = await this.documents.downloadContent(id, principal.tenantId, principal.userId, versionId);
+    const disposition = download === 'true' ? 'attachment' : 'inline';
+    response.setHeader('Content-Disposition', `${disposition}; filename*=UTF-8''${encodeURIComponent(item.filename)}`);
+    response.setHeader('Cache-Control', 'private, no-store');
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    response.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
+    response.type(item.mimeType);
+    return response.send(item.content);
   }
   @Get(':id')
   @ApiOperation({ summary: 'Get one tenant document status and current processing state' })
@@ -430,7 +454,7 @@ export class DocumentsController {
   })
   @ApiNotFoundResponse({ description: 'DOCUMENT_NOT_FOUND or document belongs to another tenant.' })
   remove(@Param('id') id: string, @CurrentPrincipal() principal: AuthPrincipal) {
-    return this.documents.remove(id, principal.tenantId);
+    return this.documents.remove(id, principal.tenantId, principal.userId);
   }
 }
 

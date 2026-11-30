@@ -5,6 +5,7 @@ import type { TypegraphService } from '../typegraph/typegraph.service.js';
 import type { BackendTools } from './backend-tools.js';
 import type { StructuredSelection } from './structured-selection.js';
 import { mergeRetrievalEvidence } from './retrieval-policy.js';
+import { jsonSchema, stripSecurityAnnotations } from './custom-http-tool.js';
 
 export const rowFilterSchema = z.object({
   columnName: z.string().min(1).max(250),
@@ -36,8 +37,17 @@ export const builtinToolSchemas = {
   }),
 };
 
-export type ToolCatalogEntry = { id: string; description: string; input: unknown; version?: number };
-export type ToolEvidenceResult = { name: string; result: unknown; input?: unknown };
+export type ToolCatalogEntry = { id: string; description: string; input: unknown; output?: unknown; version?: number; readOnly?: boolean; source?: string };
+export type CachedToolEvidence = {
+  toolId: string;
+  version: number;
+  input: unknown;
+  inputSchema?: unknown;
+  data: unknown;
+  outputSchema?: unknown;
+  capturedAt: string;
+};
+export type ToolEvidenceResult = { name: string; result: unknown; input?: unknown; inputSchema?: unknown; outputSchema?: unknown; capturedAt?: string };
 export type ToolExecutionContext = {
   principal: AuthPrincipal;
   signal: AbortSignal;
@@ -83,7 +93,7 @@ export function plannedToolSelections(
   message: string,
 ): PlannedToolSelection[] {
   const selections = plan.operation === 'sequence' ? (plan.steps ?? []) : [plan];
-  return selections.flatMap((step) => {
+  const planned = selections.flatMap((step) => {
     if (step.operation === 'retrieve')
       return [
         {
@@ -95,12 +105,16 @@ export function plannedToolSelections(
       return [{ id: step.toolId, args: step.args ?? {} }];
     return [];
   });
+  const unique = new Map<string, PlannedToolSelection>();
+  for (const selection of planned) if (!unique.has(selection.id)) unique.set(selection.id, selection);
+  return [...unique.values()];
 }
 
 export function createAgentToolRegistry(deps: {
   typegraph: TypegraphService;
   structuredData?: StructuredDataService;
   backendTools?: BackendTools;
+  executionContext?: { conversationId: string; logicalRequestId: string };
 }) {
   const builtin = new Map<string, RegisteredTool>();
   const register = (tool: RegisteredTool) => {
@@ -184,7 +198,12 @@ export function createAgentToolRegistry(deps: {
           ...(context.previousSelection ? { selection: context.previousSelection } : {}),
           filters: args.filters ?? [],
         }),
-      evidence: (result) => ({ name: 'structuredDataAnalytics', result }),
+      evidence: (result) => ({
+        name: 'structuredDataAnalytics',
+        result,
+        // This tool returns bounded aggregate results, not raw source rows.
+        outputSchema: { type: 'object', 'x-sitepilot-security': 'aggregate' },
+      }),
     });
     register({
       id: 'structured_row_lookup',
@@ -213,6 +232,8 @@ export function createAgentToolRegistry(deps: {
       id,
       description,
       input: z.toJSONSchema(schema),
+      readOnly: true,
+      source: 'RAG',
     }));
     return [...builtinCatalog, ...custom];
   }
@@ -225,12 +246,14 @@ export function createAgentToolRegistry(deps: {
     return {
       id,
       description: entry.description,
-      schema: z.object({}).catchall(z.unknown()),
+      schema: jsonSchema(stripSecurityAnnotations(entry.input)),
       authorize: (_args, current) =>
         scoped(current) && current.catalog.some((item) => item.id === id && item.version === entry.version),
       execute: (args, current) =>
         deps.backendTools!.execute({ id, args }, current.principal, current.signal, undefined, {
           snapshotVersion: entry.version,
+          conversationId: deps.executionContext?.conversationId,
+          logicalRequestId: deps.executionContext?.logicalRequestId ?? current.requestId,
         }),
       evidence: (result) => ({
         name: id,
@@ -242,8 +265,24 @@ export function createAgentToolRegistry(deps: {
   async function execute(selection: PlannedToolSelection, context: ToolExecutionContext) {
     const tool = resolve(selection.id, context);
     if (!tool) return { status: 'unavailable' as const };
-    const parsed = tool.schema.safeParse(context.restore(selection.args));
-    if (!parsed.success) return { status: 'invalid' as const };
+    const restoredArgs = context.restore(selection.args);
+    const parsed = tool.schema.safeParse(restoredArgs);
+    if (!parsed.success) {
+      const schema = context.catalog.find((item) => item.id === selection.id)?.input as
+        | { required?: unknown[] }
+        | undefined;
+      const args = restoredArgs && typeof restoredArgs === 'object'
+        ? restoredArgs as Record<string, unknown>
+        : {};
+      const requiredMissing = Array.isArray(schema?.required)
+        ? schema.required.filter((field): field is string => typeof field === 'string' && !(field in args))
+        : [];
+      const invalidFields = parsed.error.issues.flatMap((issue) => {
+        const field = issue.path.filter((part): part is string => typeof part === 'string').join('.');
+        return field ? [field] : [];
+      });
+      return { status: 'invalid' as const, missingFields: [...new Set([...requiredMissing, ...invalidFields])] };
+    }
     if (!tool.authorize(parsed.data, context)) throw new Error('REGISTERED_TOOL_UNAUTHORIZED');
     const progressName = tool.progressName ?? tool.id;
     await context.progress?.('tool-start', { toolName: progressName });
@@ -251,7 +290,17 @@ export function createAgentToolRegistry(deps: {
     await context.progress?.('tool-finish', { toolName: progressName, status: 'completed' });
     return {
       status: 'executed' as const,
-      result: tool.evidence(result, parsed.data, context),
+      result: {
+        ...tool.evidence(result, parsed.data, context),
+        input: parsed.data,
+        capturedAt: new Date().toISOString(),
+        ...(context.catalog.find((entry) => entry.id === tool.id)?.input
+          ? { inputSchema: context.catalog.find((entry) => entry.id === tool.id)?.input }
+          : {}),
+        ...(context.catalog.find((entry) => entry.id === tool.id)?.output
+          ? { outputSchema: context.catalog.find((entry) => entry.id === tool.id)?.output }
+          : {}),
+      },
       toolId: tool.id,
       answerStrategy: tool.answerStrategy,
     };

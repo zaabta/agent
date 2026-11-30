@@ -7,6 +7,7 @@ import { z } from 'zod';
 export class CustomToolError extends Error {
   constructor(readonly category: string, readonly statusCode?: number, readonly responseHeaders?: Record<string, string | string[] | undefined>) {
     super(category);
+    this.name = 'CustomToolError';
   }
 }
 
@@ -19,8 +20,67 @@ function abortable<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
-export type ConnectionProfile = { baseUrl: URL; allowedHosts: string[]; trustedInternal: boolean; loopbackOnly?: boolean };
-type EndpointOptions = { allowLocalHttp?: boolean };
+export type PrivateDestinationApproval = { hostname: string; port: number; addresses: string[] };
+export type ConnectionProfile = {
+  baseUrl: URL;
+  allowedHosts: string[];
+  trustedInternal: boolean;
+  loopbackOnly?: boolean;
+  privateNetworkAccess?: boolean;
+  privateDestinationApproval?: PrivateDestinationApproval;
+  privateDestinationAddresses?: string[];
+  resolvePrivateDestinationApproval?: (url: URL) => Promise<PrivateDestinationApproval | undefined>;
+};
+type EndpointOptions = {
+  allowLocalHttp?: boolean;
+  privateNetworkAccess?: boolean;
+  privateDestinationAddresses?: string[];
+  resolvePrivateDestinationApproval?: (url: URL) => Promise<PrivateDestinationApproval | undefined>;
+};
+
+function approvedPrivateAddress(address: string) {
+  if (isIP(address) !== 4) return false;
+  const [a, b] = address.split('.').map(Number);
+  return a === 10 || (a === 172 && b! >= 16 && b! <= 31) || (a === 192 && b === 168);
+}
+
+export function resolvedAddressesAllowed(addresses: Array<{ address: string; family: number }>, profile: ConnectionProfile, url: URL) {
+  if (!addresses.length) return false;
+  if (profile.privateNetworkAccess) {
+    const approval = profile.privateDestinationApproval;
+    if (!approval) return false;
+    const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    const port = Number(url.port || 443);
+    const resolved = [...new Set(addresses.map(({ address }) => address))].sort();
+    const approved = [...new Set(approval.addresses)].sort();
+    return approval.hostname === host && approval.port === port &&
+      resolved.length === approved.length &&
+      resolved.every((address, index) => approvedPrivateAddress(address) && address === approved[index]);
+  }
+  return addresses.every(({ address }) => profile.loopbackOnly
+    ? loopbackAddress(address)
+    : profile.trustedInternal || publicAddress(address));
+}
+
+export async function resolvePrivateDestination(
+  endpoint: string,
+  resolve: PublicLookup = dnsLookup as PublicLookup,
+): Promise<PrivateDestinationApproval> {
+  const url = new URL(customToolEndpoint(endpoint).endpoint);
+  const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (isIP(hostname) || hostname === 'localhost' || hostname === 'metadata.google.internal')
+    throw new CustomToolError('ADDRESS_NOT_ALLOWED');
+  let answers: Array<{ address: string; family: number }>;
+  try {
+    answers = await abortable(resolve(hostname, { all: true, order: 'verbatim' }), AbortSignal.timeout(5000));
+  } catch (error) {
+    throw new CustomToolError(error instanceof CustomToolError ? error.category : 'DNS_FAILURE');
+  }
+  const addresses = [...new Set(answers.map(({ address }) => address))].sort();
+  if (!addresses.length || addresses.length > 16 || addresses.some((address) => !approvedPrivateAddress(address)))
+    throw new CustomToolError('ADDRESS_NOT_ALLOWED');
+  return { hostname, port: Number(url.port || 443), addresses };
+}
 
 function loopbackHost(hostname: string) {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
@@ -93,6 +153,22 @@ export function jsonSchema(schema: unknown, allowArrayRoot = false) {
   }
 }
 
+export function stripSecurityAnnotations(schema: unknown, depth = 0): unknown {
+  if (depth > 8 || !schema || typeof schema !== 'object' || Array.isArray(schema))
+    throw new CustomToolError('INVALID_SCHEMA');
+  const current = schema as Record<string, any>;
+  const classification = current['x-sitepilot-security'];
+  if (classification !== undefined && !['aggregate', 'context', 'personal', 'secret'].includes(classification))
+    throw new CustomToolError('INVALID_SCHEMA');
+  return {
+    ...Object.fromEntries(Object.entries(current).filter(([key]) => key !== 'x-sitepilot-security')),
+    ...(current.properties && typeof current.properties === 'object' && !Array.isArray(current.properties)
+      ? { properties: Object.fromEntries(Object.entries(current.properties).map(([key, child]) => [key, stripSecurityAnnotations(child, depth + 1)])) }
+      : {}),
+    ...(current.items ? { items: stripSecurityAnnotations(current.items, depth + 1) } : {}),
+  };
+}
+
 function projectOutput(value: unknown, schema: any): unknown {
   if (schema?.type === 'array' && Array.isArray(value))
     return value.map((item) => projectOutput(item, schema.items));
@@ -111,7 +187,8 @@ function projectOutput(value: unknown, schema: any): unknown {
 
 export function normalizeCustomToolOutput(value: unknown, schema: unknown) {
   try {
-    const shape = schema as any;
+    const validationSchema = stripSecurityAnnotations(schema);
+    const shape = validationSchema as any;
     if (
       Array.isArray(value) &&
       shape?.type === 'object' &&
@@ -121,8 +198,8 @@ export function normalizeCustomToolOutput(value: unknown, schema: unknown) {
       return z.array(z.unknown()).max(1000).parse(value);
     const validator = shape?.type === 'array'
       ? z.array(jsonSchema(shape.items, true)).max(1000)
-      : jsonSchema(schema);
-    return validator.parse(projectOutput(value, schema));
+      : jsonSchema(validationSchema);
+    return validator.parse(projectOutput(value, validationSchema));
   } catch {
     throw new CustomToolError('OUTPUT_SCHEMA_MISMATCH');
   }
@@ -201,7 +278,19 @@ export function customToolEndpoint(endpoint: string, options: EndpointOptions = 
     url.pathname !== (rawPath || '/')
   )
     throw new CustomToolError('INVALID_ENDPOINT');
-  const profile = { baseUrl: new URL(url.origin), allowedHosts: [hostname], trustedInternal: false, ...(loopbackOnly ? { loopbackOnly } : {}) };
+  const profile: ConnectionProfile = {
+    baseUrl: new URL(url.origin), allowedHosts: [hostname], trustedInternal: false,
+    ...(loopbackOnly ? { loopbackOnly } : {}),
+    ...(options.privateNetworkAccess
+      ? {
+          privateNetworkAccess: true,
+          privateDestinationAddresses: options.privateDestinationAddresses ?? [],
+          ...(options.resolvePrivateDestinationApproval
+            ? { resolvePrivateDestinationApproval: options.resolvePrivateDestinationApproval }
+            : {}),
+        }
+      : {}),
+  };
   const path = safeToolPath(profile.baseUrl, rawPath || '/').pathname;
   return { endpoint: `${url.origin}${path}`, profile, path };
 }
@@ -216,6 +305,11 @@ export async function validateCustomToolEndpoint(
   options: EndpointOptions = {},
 ) {
   const target = customToolEndpoint(endpoint, options);
+  const approval = target.profile.privateNetworkAccess
+    ? await target.profile.resolvePrivateDestinationApproval?.(target.profile.baseUrl) ?? target.profile.privateDestinationApproval
+    : undefined;
+  if (target.profile.privateNetworkAccess && !approval)
+    throw new CustomToolError('PRIVATE_DESTINATION_NOT_APPROVED');
   const hostname = target.profile.baseUrl.hostname.toLowerCase().replace(/^\[|\]$/g, '');
   let addresses: Array<{ address: string; family: number }>;
   try {
@@ -225,7 +319,8 @@ export async function validateCustomToolEndpoint(
   } catch (error) {
     throw new CustomToolError(error instanceof CustomToolError ? error.category : 'DNS_FAILURE');
   }
-  if (!addresses.length || addresses.some((item) => target.profile.loopbackOnly ? !loopbackAddress(item.address) : !publicAddress(item.address)))
+  const checkedProfile = { ...target.profile, ...(approval ? { privateDestinationApproval: approval } : {}) };
+  if (!resolvedAddressesAllowed(addresses, checkedProfile, target.profile.baseUrl))
     throw new CustomToolError('ADDRESS_NOT_ALLOWED');
   return target;
 }
@@ -260,6 +355,11 @@ async function requestJson(input: {
 }) {
   const hostname = input.url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (!input.profile.allowedHosts.includes(hostname)) throw new CustomToolError('HOST_NOT_APPROVED');
+  const approval = input.profile.privateNetworkAccess
+    ? await input.profile.resolvePrivateDestinationApproval?.(input.url) ?? input.profile.privateDestinationApproval
+    : undefined;
+  if (input.profile.privateNetworkAccess && !approval)
+    throw new CustomToolError('PRIVATE_DESTINATION_NOT_APPROVED');
   let addresses: Array<{ address: string; family: number }>;
   const signal = input.signal ?? AbortSignal.timeout(input.timeoutMs);
   signal.throwIfAborted();
@@ -271,9 +371,8 @@ async function requestJson(input: {
     if (error instanceof CustomToolError) throw error;
     throw new CustomToolError('DNS_FAILURE');
   }
-  if (!addresses.length || (input.profile.loopbackOnly
-    ? addresses.some((item) => !loopbackAddress(item.address))
-    : !input.profile.trustedInternal && addresses.some((item) => !publicAddress(item.address))))
+  const checkedProfile = { ...input.profile, ...(approval ? { privateDestinationApproval: approval } : {}) };
+  if (!resolvedAddressesAllowed(addresses, checkedProfile, input.url))
     throw new CustomToolError('ADDRESS_NOT_ALLOWED');
   const pinned = addresses[0]!;
   const lookup = ((_hostname: string, options: any, callback: (...args: any[]) => void) => {
@@ -394,8 +493,8 @@ export async function executeHttpTool(input: {
   onInputValidation?: (outcome: 'valid' | 'invalid') => void;
   onValidatedArgs?: (args: Record<string, unknown>) => void;
 }) {
-  const inputValidator = jsonSchema(input.inputSchema);
-    jsonSchema(input.outputSchema, true);
+  const inputValidator = jsonSchema(stripSecurityAnnotations(input.inputSchema));
+  jsonSchema(stripSecurityAnnotations(input.outputSchema), true);
   const inputProperties = (input.inputSchema as any).properties as Record<string, unknown>;
   let args: Record<string, unknown>;
   try {

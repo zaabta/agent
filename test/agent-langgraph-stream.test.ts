@@ -15,6 +15,7 @@ test('LangGraph SSE emits only the assembled answer and persists the same final 
     preserveConversationContext: false,
   });
   service.updateAssistantStage = async () => undefined;
+  service.conversationContext = { setPendingToolCall: async () => undefined };
   service.saveAssistant = async (...args: unknown[]) => {
     persisted.push(args);
   };

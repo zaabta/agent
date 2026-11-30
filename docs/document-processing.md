@@ -3,8 +3,8 @@
 The API and worker are separate processes. Both need the same PostgreSQL database, Redis URL, and durable `UPLOAD_DIR` filesystem. In a multi-host deployment, mount that private durable directory at the same path in both processes. Upload bytes and parsed document text are never sent to Redis.
 
 ```powershell
-pnpm dev
-pnpm worker
+npm run dev
+npm run worker
 ```
 
 Local Redis is available through Compose at `127.0.0.1:6391`; set `REDIS_URL` if the port differs. The API defaults to a private `.sitepilot-data/uploads` directory, limits one file to `MAX_FILE_BYTES`, and limits batches with `MAX_BATCH_FILES` and `MAX_BATCH_BYTES`. Uploaded objects are named with random opaque identifiers and are not exposed in API responses.

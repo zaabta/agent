@@ -29,9 +29,10 @@ export class ApiAuthGuard implements CanActivate {
       context.getHandler(),
       context.getClass(),
     ]);
+    const owner = !!config.installationOwnerUserId && principal.userId === config.installationOwnerUserId;
     if (ownerOnly && !config.installationOwnerUserId)
       throw new ServiceUnavailableException('INSTALLATION_OWNER_NOT_CONFIGURED');
-    if (ownerOnly && principal.userId !== config.installationOwnerUserId)
+    if (ownerOnly && !owner)
       throw new ForbiddenException('INSTALLATION_OWNER_REQUIRED');
     request[AUTH_PRINCIPAL] = principal;
     return true;

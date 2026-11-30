@@ -108,6 +108,67 @@ test('conversation context merges citation-free followups and multiple document 
   );
 });
 
+test('pending tool clarification is stored and read from tenant and owner scoped conversation context', async () => {
+  let row: any = null;
+  const model = {
+    findFirst: async ({ where }: any) =>
+      row && row.conversationId === where.conversationId ? row : null,
+    upsert: async ({ create, update }: any) => {
+      row = { ...(row ?? create), ...update };
+      return row;
+    },
+  };
+  const service = new ConversationContextService({ conversationContext: model } as any);
+  const pending = {
+    toolId: 'custom_overtime',
+    args: { year: 2026 },
+    missingFields: ['month'],
+    intent: 'Find the department with most overtime.',
+    attempts: 1,
+  };
+  await service.setPendingToolCall('conversation-a', principal, pending as any);
+  assert.deepEqual(row.pendingToolCall, pending);
+  assert.deepEqual((await service.load('conversation-a', principal))?.pendingToolCall, pending);
+  await assert.rejects(
+    service.setPendingToolCall('conversation-a', { ...principal, userId: 'other-user' } as any, null),
+    /CONVERSATION_CONTEXT_SCOPE_MISMATCH/,
+  );
+});
+
+test('prior Custom Tool evidence is persisted only in its tenant and owner scoped conversation context', async () => {
+  const previousKey = process.env.LLM_CREDENTIALS_ENCRYPTION_KEY;
+  process.env.LLM_CREDENTIALS_ENCRYPTION_KEY = 'a'.repeat(64);
+  let row: any = null;
+  const model = {
+    findFirst: async ({ where }: any) => row && row.conversationId === where.conversationId ? row : null,
+    upsert: async ({ create, update }: any) => {
+      row = { ...(row ?? create), ...update };
+      return row;
+    },
+  };
+  const service = new ConversationContextService({ conversationContext: model } as any);
+  const evidence = [{
+    toolId: 'custom_department_hours',
+    version: 2,
+    input: { month: 11, year: 2026 },
+    data: { period: '2026-11', departments: [{ name: 'Department A', totalHours: 184 }] },
+    capturedAt: new Date().toISOString(),
+  }];
+  try {
+    await service.setToolEvidence('conversation-a', principal, evidence);
+    assert.notDeepEqual(row.toolEvidence, evidence);
+    assert.equal(JSON.stringify(row.toolEvidence).includes('Department A'), false);
+    assert.deepEqual((await service.load('conversation-a', principal))?.toolEvidence, evidence);
+    await assert.rejects(
+      service.setToolEvidence('conversation-a', { ...principal, userId: 'other-user' } as any, []),
+      /CONVERSATION_CONTEXT_SCOPE_MISMATCH/,
+    );
+  } finally {
+    if (previousKey === undefined) delete process.env.LLM_CREDENTIALS_ENCRYPTION_KEY;
+    else process.env.LLM_CREDENTIALS_ENCRYPTION_KEY = previousKey;
+  }
+});
+
 test('conversation context bounds accumulated decisions, entities, refs, and summary', async () => {
   let row: any = null;
   const model = {

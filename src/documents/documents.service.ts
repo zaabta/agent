@@ -1,4 +1,5 @@
 import { BadRequestException, Inject, Injectable, NotFoundException, OnModuleInit } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { createHash, randomUUID } from 'node:crypto';
 import { extname } from 'node:path';
 import { readFile, readdir, stat } from 'node:fs/promises';
@@ -91,6 +92,10 @@ export class DocumentsService implements OnModuleInit {
     T extends {
       fileSize: bigint | null;
       filename: string;
+      storageKey?: string | null;
+      storageProvider?: string;
+      storageStatus?: string;
+      versions?: Array<{ id: string }>;
       status?: string;
       stage?: string | null;
       activeVersionId?: string | null;
@@ -138,10 +143,12 @@ export class DocumentsService implements OnModuleInit {
                     detail: 'Refresh this file to get its current status.',
                     tone: 'neutral' as const,
                   };
+    const { storageKey, versions, ...safe } = document;
     return {
-      ...document,
+      ...safe,
       filename: safeDisplayName(document.filename),
       fileSize: document.fileSize == null ? null : Number(document.fileSize),
+      downloadAvailable: Boolean(storageKey || document.activeVersionId || versions?.length),
       statusPresentation,
       versionLabel: document.activeVersionId ? 'Active version' : null,
     };
@@ -177,7 +184,12 @@ export class DocumentsService implements OnModuleInit {
             retryCount: true,
             failureCode: true,
             fileSize: true,
+            mimeType: true,
+            storageKey: true,
+            storageProvider: true,
+            storageStatus: true,
             activeVersionId: true,
+            versions: { where: { storageKey: { not: null } }, select: { id: true }, take: 1 },
             createdAt: true,
             updatedAt: true,
             completedAt: true,
@@ -217,7 +229,12 @@ export class DocumentsService implements OnModuleInit {
         retryCount: true,
         failureCode: true,
         fileSize: true,
+        mimeType: true,
+        storageKey: true,
+        storageProvider: true,
+        storageStatus: true,
         activeVersionId: true,
+        versions: { where: { storageKey: { not: null } }, select: { id: true }, take: 1 },
         createdAt: true,
         updatedAt: true,
         completedAt: true,
@@ -225,6 +242,41 @@ export class DocumentsService implements OnModuleInit {
     });
     if (!document) throw new NotFoundException('DOCUMENT_NOT_FOUND');
     return this.safeDocument(document);
+  }
+
+  async downloadContent(documentId: string, tenantId: string, userId?: string, versionId?: string) {
+    const document = await this.prisma.appDocument.findFirst({
+      where: { id: documentId, tenantId },
+      select: { id: true, filename: true, mimeType: true, checksum: true, fileSize: true, storageKey: true, storageProvider: true, activeVersionId: true },
+    });
+    if (!document) throw new NotFoundException('DOCUMENT_NOT_FOUND');
+    const version = versionId
+      ? await this.prisma.appDocumentVersion.findFirst({ where: { id: versionId, documentId, tenantId } })
+      : document.activeVersionId
+        ? await this.prisma.appDocumentVersion.findFirst({ where: { id: document.activeVersionId, documentId, tenantId } })
+        : await this.prisma.appDocumentVersion.findFirst({ where: { documentId, tenantId, storageKey: { not: null } }, orderBy: { versionNumber: 'desc' } });
+    if (versionId && !version) throw new NotFoundException('DOCUMENT_VERSION_NOT_FOUND');
+    const source = version ?? document;
+    if (!source.storageKey) throw new NotFoundException('DOCUMENT_CONTENT_UNAVAILABLE');
+    let stored: Awaited<ReturnType<DocumentStorageService['downloadFile']>>;
+    try { stored = await this.storage.downloadFile(source.storageProvider, source.storageKey); }
+    catch (error) {
+      await this.storageAudit(tenantId, userId, 'DTOS_DOCUMENT_DOWNLOAD_FAILED', { documentId, versionId: version?.id ?? null });
+      throw error;
+    }
+    const expectedChecksum = source.checksum;
+    const expectedSize = Number(source.fileSize ?? 0);
+    const checksum = createHash('sha256').update(stored.content).digest('hex');
+    if (stored.content.byteLength !== expectedSize || (expectedChecksum && checksum !== expectedChecksum))
+      throw new BadRequestException('DOCUMENT_CONTENT_INTEGRITY_FAILED');
+    await this.storageAudit(tenantId, userId, 'DTOS_DOCUMENT_DOWNLOADED', { documentId, versionId: version?.id ?? null });
+    return {
+      filename: safeDisplayName(version?.filename ?? document.filename),
+      mimeType: version?.mimeType ?? (document.mimeType === 'application/octet-stream'
+        ? MIME_BY_EXTENSION[extname(document.filename).toLowerCase()]?.[0] ?? document.mimeType
+        : document.mimeType),
+      content: stored.content,
+    };
   }
 
   async search(query: string, tenantId = config.tenantId, userId?: string, limit = 5) {
@@ -287,6 +339,7 @@ export class DocumentsService implements OnModuleInit {
         tenantId,
         userId,
         storageKey: version.storageKey,
+        storageProvider: version.storageProvider === 'DTOS' ? 'DTOS' : 'LOCAL',
         filename: version.filename,
         checksum: version.checksum,
         fileSize: Number(version.fileSize),
@@ -399,6 +452,14 @@ export class DocumentsService implements OnModuleInit {
           })
         )._max.versionNumber! + 1
       : 1;
+    let storedObject: Awaited<ReturnType<DocumentStorageService['uploadFile']>>;
+    try {
+      storedObject = await this.storage.uploadFile(file.path, filename, file.mimetype, tenantId, userId);
+    } catch (error) {
+      await this.storage.cleanup(file.filename).catch(() => undefined);
+      await this.storageAudit(tenantId, userId, 'DOCUMENT_STORAGE_UPLOAD_FAILED', { fileSize: file.size });
+      throw error;
+    }
     try {
       const writes = [
         ...(!existingDocumentId
@@ -409,12 +470,16 @@ export class DocumentsService implements OnModuleInit {
                   tenantId,
                   filename,
                   fileType: extension.slice(1),
+                  mimeType: file.mimetype,
+                  storageProvider: storedObject.storageProvider,
+                  storageFolder: storedObject.folder,
+                  storageStatus: 'AVAILABLE',
                   status: 'queued',
                   stage: 'queued',
                   jobId,
                   fileSize: BigInt(file.size),
                   checksum,
-                  storageKey: file.filename,
+                  storageKey: storedObject.id,
                 },
               }),
             ]
@@ -430,9 +495,13 @@ export class DocumentsService implements OnModuleInit {
                         stage: 'queued',
                         filename,
                         fileType: extension.slice(1),
+                        mimeType: file.mimetype,
+                        storageProvider: storedObject.storageProvider,
+                        storageFolder: storedObject.folder,
+                        storageStatus: 'AVAILABLE',
                         fileSize: BigInt(file.size),
                         checksum,
-                        storageKey: file.filename,
+                        storageKey: storedObject.id,
                       }),
                 },
               }),
@@ -449,7 +518,10 @@ export class DocumentsService implements OnModuleInit {
             mimeType: file.mimetype,
             uploadedBy: userId,
             status: 'queued',
-            storageKey: file.filename,
+            storageProvider: storedObject.storageProvider,
+            storageFolder: storedObject.folder,
+            storageStatus: 'AVAILABLE',
+            storageKey: storedObject.id,
             jobId,
             replacementReason,
           },
@@ -502,13 +574,18 @@ export class DocumentsService implements OnModuleInit {
           versionId,
           tenantId,
           userId,
-          storageKey: file.filename,
+          storageProvider: storedObject.storageProvider,
+          storageKey: storedObject.id,
           filename,
           checksum,
           fileSize: file.size,
         },
         jobId,
       );
+      await this.storage.cleanup(file.filename).catch(() => undefined);
+      await this.storageAudit(tenantId, userId, `${storedObject.storageProvider}_DOCUMENT_UPLOADED`, {
+        documentId, fileSize: file.size, mimeType: file.mimetype, checksum,
+      });
     } catch (error) {
       if (existingDocumentId)
         await this.prisma.appDocumentVersion
@@ -524,6 +601,7 @@ export class DocumentsService implements OnModuleInit {
           : await this.prisma.appDocument.findFirst({ where: { tenantId, checksum } });
         if (racedDuplicate) {
           await this.storage.cleanup(file.filename).catch(() => undefined);
+          await this.storage.remove(storedObject.storageProvider, storedObject.id).catch(() => undefined);
           return { document: await this.get(racedDuplicate.id, tenantId), duplicate: true };
         }
         if (existingDocumentId) {
@@ -532,16 +610,19 @@ export class DocumentsService implements OnModuleInit {
           });
           if (racedVersion) {
             await this.storage.cleanup(file.filename).catch(() => undefined);
+            await this.storage.remove(storedObject.storageProvider, storedObject.id).catch(() => undefined);
             return {
               document: await this.get(existingDocumentId, tenantId),
               duplicate: true,
               version: this.safeVersion(racedVersion),
             };
           }
+          await this.storage.remove(storedObject.storageProvider, storedObject.id).catch(() => undefined);
           return this.upload(file, tenantId, userId, existingDocumentId, replacementReason);
         }
       }
       await this.storage.cleanup(file.filename).catch(() => undefined);
+      await this.storage.remove(storedObject.storageProvider, storedObject.id).catch(() => undefined);
       throw error;
     }
     return {
@@ -551,10 +632,16 @@ export class DocumentsService implements OnModuleInit {
     };
   }
 
-  private safeVersion<T extends { fileSize: bigint; filename: string; storageKey?: string | null }>(
+  private storageAudit(tenantId: string, userId: string | undefined, action: string, details: Record<string, unknown>) {
+    return this.prisma.auditLog?.create({
+      data: { tenantId, userId: userId ?? null, action, details: details as Prisma.InputJsonValue },
+    })?.catch(() => undefined) ?? Promise.resolve();
+  }
+
+  private safeVersion<T extends { fileSize: bigint; filename: string; storageKey?: string | null; storageFolder?: string | null }>(
     version: T,
   ) {
-    const { storageKey: _storageKey, ...publicVersion } = version;
+    const { storageKey: _storageKey, storageFolder: _storageFolder, ...publicVersion } = version;
     return {
       ...publicVersion,
       filename: safeDisplayName(version.filename),
@@ -703,6 +790,7 @@ export class DocumentsService implements OnModuleInit {
           tenantId,
           userId,
           storageKey: version.storageKey,
+          storageProvider: version.storageProvider === 'DTOS' ? 'DTOS' : 'LOCAL',
           filename: version.filename,
           checksum: version.checksum || '',
           fileSize: Number(version.fileSize),
@@ -772,12 +860,12 @@ export class DocumentsService implements OnModuleInit {
     return { accepted, rejected };
   }
 
-  async remove(id: string, tenantId = config.tenantId) {
+  async remove(id: string, tenantId = config.tenantId, userId?: string) {
     const doc = await this.prisma.appDocument.findFirst({ where: { id, tenantId } });
     if (!doc) throw new NotFoundException('DOCUMENT_NOT_FOUND');
     const versions = await this.prisma.appDocumentVersion.findMany({
       where: { documentId: id, tenantId },
-      select: { id: true, jobId: true, status: true, storageKey: true, activeIndexGeneration: true },
+      select: { id: true, jobId: true, status: true, storageKey: true, storageProvider: true, activeIndexGeneration: true },
     });
     const activeVersionJobs = versions.filter(
       (version) => version.jobId && ['queued', 'processing', 'reindexing'].includes(version.status),
@@ -833,16 +921,22 @@ export class DocumentsService implements OnModuleInit {
         });
         return { id, status: 'cancelling' };
       }
-      await this.storage.cleanup(doc.storageKey);
+      await this.storage.remove(doc.storageProvider, doc.storageKey);
+      await Promise.all(versions.filter((version) => version.storageKey !== doc.storageKey)
+        .map((version) => this.storage.remove(version.storageProvider, version.storageKey)));
       await this.prisma.appDocument.delete({ where: { id } });
       return { id, status: 'deleted' };
     }
     if (doc.status === 'ready') await this.typegraph.deleteDocument(doc.id, tenantId);
-    await this.storage.cleanup(doc.storageKey);
+    const uniqueObjects = new Map<string, { provider: string; key: string }>();
+    if (doc.storageKey) uniqueObjects.set(`${doc.storageProvider}:${doc.storageKey}`, { provider: doc.storageProvider, key: doc.storageKey });
+    for (const version of versions) if (version.storageKey)
+      uniqueObjects.set(`${version.storageProvider}:${version.storageKey}`, { provider: version.storageProvider, key: version.storageKey });
     await Promise.all(
-      versions.map((version) => this.storage.cleanup(version.storageKey).catch(() => undefined)),
+      [...uniqueObjects.values()].map((item) => this.storage.remove(item.provider, item.key)),
     );
     await this.prisma.appDocument.delete({ where: { id } });
+    await this.storageAudit(tenantId, userId, 'DTOS_DOCUMENT_DELETED', { documentId: id });
     return { id, status: 'deleted' };
   }
 }

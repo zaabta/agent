@@ -16,6 +16,8 @@ import { UserMemoryService } from './user-memory.service.js';
 import { modelForRole, resolveRuntimeModels, type RuntimeModelInput } from '../llm-admin/runtime-model.js';
 import { persistUsage } from '../llm-admin/usage-recorder.js';
 import { createLangGraphOrchestrator } from './langgraph-orchestrator.js';
+import type { PendingToolCall } from './langgraph-orchestrator.js';
+import type { CachedToolEvidence } from './tool-registry.js';
 import type { Prisma } from '@prisma/client';
 
 export interface VerifiedSource {
@@ -262,6 +264,7 @@ export class AgentService implements OnModuleDestroy {
       structuredData: this.structuredData,
       principal,
       backendTools: this.backendTools,
+      executionContext: requestContext,
       runtime: {
         router: modelForRole(runtime, 'ROUTER'),
         planner: modelForRole(runtime, 'PLANNER'),
@@ -373,6 +376,8 @@ export class AgentService implements OnModuleDestroy {
         history: turn.prompt.slice(0, -1),
         memories: turn.userMemories,
         previousSelection: turn.previousSelection,
+        pendingToolCall: turn.pendingToolCall,
+        toolEvidence: turn.toolEvidence,
         previousContext: {
           summary: turn.conversationSummary ?? '',
           entities: turn.contextEntities ?? [],
@@ -391,6 +396,13 @@ export class AgentService implements OnModuleDestroy {
         final.outcome === 'failure' ? 'failed' : 'completed',
         final.evidenceReferences,
       );
+      await this.conversationContext.setPendingToolCall(
+        turn.conversationId,
+        principal,
+        (final.pendingToolCall ?? null) as unknown as Prisma.InputJsonValue | null,
+      );
+      if (final.contextRelevant || final.toolEvidence?.length)
+        await this.persistToolEvidence(turn.conversationId, principal, final.toolEvidence ?? []);
       return {
         answer: final.answer,
         sources: final.sources,
@@ -409,6 +421,10 @@ export class AgentService implements OnModuleDestroy {
         },
       };
     } catch (error) {
+      if (turn.pendingToolCall)
+        await this.conversationContext
+          .setPendingToolCall(turn.conversationId, principal, null)
+          .catch(() => undefined);
       await this.finishAssistantTurn(turn.conversationId, turn.assistantMessageId, 'failed').catch(
         () => undefined,
       );
@@ -459,6 +475,8 @@ export class AgentService implements OnModuleDestroy {
         history: turn.prompt.slice(0, -1),
         memories: turn.userMemories,
         previousSelection: turn.previousSelection,
+        pendingToolCall: turn.pendingToolCall,
+        toolEvidence: turn.toolEvidence,
         previousContext: {
           summary: turn.conversationSummary ?? '',
           entities: turn.contextEntities ?? [],
@@ -478,6 +496,13 @@ export class AgentService implements OnModuleDestroy {
         final.outcome === 'failure' ? 'failed' : 'completed',
         final.evidenceReferences,
       );
+      await this.conversationContext.setPendingToolCall(
+        turn.conversationId,
+        principal,
+        (final.pendingToolCall ?? null) as unknown as Prisma.InputJsonValue | null,
+      );
+      if (final.contextRelevant || final.toolEvidence?.length)
+        await this.persistToolEvidence(turn.conversationId, principal, final.toolEvidence ?? []);
       await write('sources', { sources: final.sources });
       timeToFirstTextMs = Math.round(performance.now() - startedAt);
       await write('text-delta', { text: final.answer, verification: final.verificationStatus });
@@ -508,6 +533,10 @@ export class AgentService implements OnModuleDestroy {
       await write('done', { ...result, requestId: final.requestId, finishObserved: true, telemetry: timing });
       return result;
     } catch (error) {
+      if (turn.pendingToolCall)
+        await this.conversationContext
+          .setPendingToolCall(turn.conversationId, principal, null)
+          .catch(() => undefined);
       await this.finishAssistantTurn(
         turn.conversationId,
         turn.assistantMessageId,
@@ -558,6 +587,8 @@ export class AgentService implements OnModuleDestroy {
     }>;
     contextEntities: string[];
     conversationSummary: string;
+    pendingToolCall: PendingToolCall | null;
+    toolEvidence: CachedToolEvidence[];
   }> {
     const conversation = conversationId
       ? await this.prisma.conversation.findFirst({
@@ -631,7 +662,90 @@ export class AgentService implements OnModuleDestroy {
       evidenceRefs: savedEvidenceRefs,
       contextEntities: contextEntities.success ? contextEntities.data : [],
       conversationSummary: typeof context?.summary === 'string' ? context.summary.slice(0, 2000) : '',
+      pendingToolCall: this.parsePendingToolCall(context?.pendingToolCall),
+      toolEvidence: this.parseToolEvidence(context?.toolEvidence),
     };
+  }
+
+  private parsePendingToolCall(value: unknown): PendingToolCall | null {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const pending = value as Record<string, unknown>;
+    if (
+      typeof pending.toolId !== 'string' ||
+      !/^[a-z][a-z0-9_-]{0,63}$/.test(pending.toolId) ||
+      !pending.args ||
+      typeof pending.args !== 'object' ||
+      Array.isArray(pending.args) ||
+      !Array.isArray(pending.missingFields) ||
+      !pending.missingFields.every((field) => typeof field === 'string') ||
+      typeof pending.intent !== 'string' ||
+      !Number.isInteger(pending.attempts) ||
+      (pending.attempts as number) < 1 ||
+      (pending.attempts as number) > 2
+    )
+      return null;
+    return {
+      toolId: pending.toolId,
+      args: pending.args as Record<string, unknown>,
+      missingFields: pending.missingFields as string[],
+      intent: pending.intent.slice(0, 6000),
+      attempts: pending.attempts as number,
+    };
+  }
+
+  private parseToolEvidence(value: unknown): CachedToolEvidence[] {
+    if (!Array.isArray(value)) return [];
+    const now = Date.now();
+    return value.flatMap((item): CachedToolEvidence[] => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return [];
+      const evidence = item as Record<string, unknown>;
+      const capturedAt = typeof evidence.capturedAt === 'string' ? Date.parse(evidence.capturedAt) : NaN;
+      if (
+        typeof evidence.toolId !== 'string' ||
+        !/^custom_[a-z0-9_-]{1,64}$/.test(evidence.toolId) ||
+        !Number.isInteger(evidence.version) ||
+        (evidence.version as number) < 1 ||
+        !Number.isFinite(capturedAt) ||
+        capturedAt > now + 60_000 ||
+        now - capturedAt > 30 * 60_000 ||
+        evidence.input === undefined ||
+        evidence.data === undefined
+      )
+        return [];
+      try {
+        if (JSON.stringify({ input: evidence.input, inputSchema: evidence.inputSchema, data: evidence.data, outputSchema: evidence.outputSchema }).length > 6000) return [];
+      } catch {
+        return [];
+      }
+      return [{
+        toolId: evidence.toolId,
+        version: evidence.version as number,
+        input: evidence.input,
+        ...(evidence.inputSchema !== undefined ? { inputSchema: evidence.inputSchema } : {}),
+        data: evidence.data,
+        ...(evidence.outputSchema !== undefined ? { outputSchema: evidence.outputSchema } : {}),
+        capturedAt: new Date(capturedAt).toISOString(),
+      }];
+    }).slice(-4);
+  }
+
+  private async persistToolEvidence(
+    conversationId: string,
+    principal: AuthPrincipal,
+    toolEvidence: CachedToolEvidence[],
+  ) {
+    try {
+      await this.conversationContext.setToolEvidence(conversationId, principal, toolEvidence);
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        ['LLM_CREDENTIALS_ENCRYPTION_KEY_REQUIRED', 'LLM_CREDENTIALS_ENCRYPTION_KEY_INVALID'].includes(error.message)
+      ) {
+        console.warn(JSON.stringify({ event: 'conversation_tool_evidence_not_persisted', errorCode: error.message }));
+        return;
+      }
+      throw error;
+    }
   }
 
   private async saveAssistant(

@@ -10,6 +10,7 @@ import {
   safeProviderFailure,
   withProviderRetry,
 } from '../src/agent/provider-errors.js';
+import { CustomToolError } from '../src/agent/custom-http-tool.js';
 
 test('provider errors map common upstream statuses to stable safe codes', () => {
   assert.deepEqual(classifyProviderError({ statusCode: 429, responseHeaders: { 'retry-after': '3' } }), {
@@ -52,6 +53,13 @@ test('unsupported parameters and other provider request rejections receive disti
   );
   assert.equal(classifyProviderError({ statusCode: 400 })?.code, 'MODEL_CONFIGURATION_FAILED');
   assert.equal(safeAgentFailure(new AgentRequestFailure('TOOL_CATALOG_FAILED'))?.code, 'TOOL_CATALOG_FAILED');
+});
+
+test('custom tool HTTP 4xx failures are not classified as model configuration failures', () => {
+  assert.deepEqual(safeAgentFailure(new CustomToolError('HTTP_STATUS', 400)), {
+    code: 'TOOL_EXECUTION_FAILED',
+    retryable: false,
+  });
 });
 
 test('output truncation remains distinct from provider transport failure in client errors', () => {

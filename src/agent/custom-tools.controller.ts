@@ -21,6 +21,7 @@ import { ApiAuthGuard } from '../auth/api-auth.guard.js';
 import { AuthService } from '../auth/auth.service.js';
 import { CurrentPrincipal } from '../auth/current-principal.decorator.js';
 import { InstallationOwnerOnly } from '../auth/installation-owner.decorator.js';
+import { config } from '../config.js';
 import type { AuthPrincipal } from '../auth/auth.types.js';
 import { BackendTools } from './backend-tools.js';
 import { credentialEncryptionAvailable } from '../llm-admin/provider-credentials.js';
@@ -120,11 +121,17 @@ class ConnectionProfileDto {
   @ApiProperty({ type: String, format: 'uri' }) baseUrl!: string;
   @ApiProperty({ type: Boolean, required: false, default: false, description: 'Allow HTTP loopback only in non-production environments.' })
   allowLocalHttp?: boolean;
+  @ApiProperty({ type: Boolean, required: false, default: false, description: 'Opt this profile into a separately approved private HTTPS destination.' })
+  privateNetworkAccess?: boolean;
   @ApiProperty({ type: String, enum: ['NONE', 'SHARED', 'ATOMIC_COOKIE_REFRESH', 'OAUTH2_REFRESH'], required: false })
   authStrategy?: string;
   @ApiProperty({ type: String, required: false, format: 'uri' }) tokenUrl?: string;
   @ApiProperty({ type: String, required: false, maxLength: 200 }) clientId?: string;
   @ApiProperty({ type: Boolean, required: false }) enabled?: boolean;
+  @ApiProperty({ type: String, required: false, format: 'uri', description: 'Optional Streamable HTTP MCP endpoint on the same approved origin.' }) mcpServerUrl?: string;
+  @ApiProperty({ type: String, required: false, enum: ['STREAMABLE_HTTP'] }) mcpTransport?: string;
+  @ApiProperty({ type: String, required: false, enum: ['NONE', 'PER_USER'] }) mcpAuthMode?: string;
+  @ApiProperty({ type: String, isArray: true, required: false, maxItems: 200 }) mcpAllowedTools?: string[];
 }
 class UserConnectionDto {
   @ApiProperty({ type: String, writeOnly: true, minLength: 8, maxLength: 8192 }) accessToken!: string;
@@ -146,6 +153,14 @@ export class CustomToolsController {
     @Inject(AuthService) private readonly auth: AuthService,
   ) {}
 
+  @Get('connections/capabilities')
+  connectionCapabilities(@CurrentPrincipal() principal: AuthPrincipal) {
+    return {
+      canManageProfiles: !!config.installationOwnerUserId && principal.userId === config.installationOwnerUserId,
+      canApproveDestinations: true,
+    };
+  }
+
   @Get('connections/encryption-status')
   @InstallationOwnerOnly()
   @ApiOperation({ summary: 'Check whether encrypted connection credentials can be stored' })
@@ -154,8 +169,7 @@ export class CustomToolsController {
   }
 
   @Get('connections')
-  @InstallationOwnerOnly()
-  @ApiOperation({ summary: 'List approved custom-tool connection profiles (no credentials)' })
+  @ApiOperation({ summary: 'List tenant connection profiles and destination approval metadata (no credentials)' })
   connections(@CurrentPrincipal() principal: AuthPrincipal) {
     return this.service.listConnectionProfiles(principal.tenantId);
   }
@@ -174,7 +188,6 @@ export class CustomToolsController {
   }
 
   @Get('connections/:profile')
-  @InstallationOwnerOnly()
   @ApiOperation({ summary: 'Get connection profile metadata without credentials' })
   getConnection(@Param('profile') profile: string, @CurrentPrincipal() principal: AuthPrincipal) {
     return this.service.getConnectionProfile(profile, principal.tenantId);
@@ -188,7 +201,52 @@ export class CustomToolsController {
     @Body() body: Partial<ConnectionProfileDto>,
     @CurrentPrincipal() principal: AuthPrincipal,
   ) {
-    return this.service.updateConnectionProfile(profile, body, principal.tenantId);
+    return this.service.updateConnectionProfile(profile, body, principal.tenantId, principal.userId);
+  }
+
+  @Post('connections/:profile/mcp/test')
+  @InstallationOwnerOnly()
+  @ApiOperation({ summary: 'Test an MCP Streamable HTTP connection' })
+  testMcp(@Param('profile') profile: string, @CurrentPrincipal() principal: AuthPrincipal) {
+    return this.service.testMcpConnection(profile, principal.tenantId, principal);
+  }
+
+  @Post('connections/:profile/mcp/discover')
+  @InstallationOwnerOnly()
+  @ApiOperation({ summary: 'Discover MCP tools without exposing credentials' })
+  discoverMcp(@Param('profile') profile: string, @CurrentPrincipal() principal: AuthPrincipal) {
+    return this.service.discoverMcpTools(profile, principal.tenantId, principal);
+  }
+
+  @Get('connections/:profile/mcp/logs')
+  @InstallationOwnerOnly()
+  @ApiOperation({ summary: 'View sanitized MCP execution logs' })
+  mcpLogs(@Param('profile') profile: string, @CurrentPrincipal() principal: AuthPrincipal) {
+    return this.service.listMcpExecutions(profile, principal.tenantId);
+  }
+
+  @Post('connections/:profile/destination-approval/request')
+  @ApiOperation({ summary: 'Resolve and request exact private destination approval for a tenant profile' })
+  requestPrivateDestinationApproval(@Param('profile') profile: string, @CurrentPrincipal() principal: AuthPrincipal) {
+    return this.service.requestPrivateDestinationApproval(profile, principal.tenantId, principal.userId);
+  }
+
+  @Post('connections/:profile/destination-approval/approve')
+  @ApiOperation({ summary: 'Approve a pending private destination in the authenticated user tenant' })
+  approvePrivateDestination(@Param('profile') profile: string, @CurrentPrincipal() principal: AuthPrincipal) {
+    return this.service.approvePrivateDestination(profile, principal.tenantId, principal.userId, 'APPROVED');
+  }
+
+  @Post('connections/:profile/destination-approval/reject')
+  @ApiOperation({ summary: 'Reject a pending private destination in the authenticated user tenant' })
+  rejectPrivateDestination(@Param('profile') profile: string, @CurrentPrincipal() principal: AuthPrincipal) {
+    return this.service.approvePrivateDestination(profile, principal.tenantId, principal.userId, 'REJECTED');
+  }
+
+  @Post('connections/:profile/destination-approval/revoke')
+  @ApiOperation({ summary: 'Revoke an approved private destination in the authenticated user tenant' })
+  revokePrivateDestination(@Param('profile') profile: string, @CurrentPrincipal() principal: AuthPrincipal) {
+    return this.service.approvePrivateDestination(profile, principal.tenantId, principal.userId, 'REVOKED');
   }
 
   @Delete('connections/:profile')

@@ -8,6 +8,8 @@ import {
   jsonSchema,
   normalizeCustomToolOutput,
   safeToolPath,
+  resolvePrivateDestination,
+  resolvedAddressesAllowed,
   validateCustomToolEndpoint,
 } from '../src/agent/custom-http-tool.js';
 
@@ -94,6 +96,73 @@ test('endpoint DNS validation rejects any private answer, mapped metadata IP, an
     { address: '8.8.8.8', family: 4 },
   ]);
   assert.equal(allowed.endpoint, 'https://api.example.com/weather');
+});
+
+test('private profile resolution requires a database approval and allows only exact pinned addresses', async () => {
+  const url = 'https://stagingatomic.ictasnukleer.com.tr/';
+  const approval = { hostname: 'stagingatomic.ictasnukleer.com.tr', port: 443, addresses: ['172.22.3.203'] };
+  let lookupCount = 0;
+  await assert.rejects(validateCustomToolEndpoint(url, async () => {
+    lookupCount++;
+    return [{ address: '172.22.3.203', family: 4 }];
+  }, { privateNetworkAccess: true }), /PRIVATE_DESTINATION_NOT_APPROVED/);
+  assert.equal(lookupCount, 0, 'reject an unapproved destination before DNS lookup');
+  const target = await validateCustomToolEndpoint(url, async (hostname) => {
+    assert.equal(hostname, approval.hostname);
+    return [{ address: '172.22.3.203', family: 4 }];
+  }, { privateNetworkAccess: true, resolvePrivateDestinationApproval: async () => approval });
+  assert.equal(target.profile.privateNetworkAccess, true);
+  assert.equal(resolvedAddressesAllowed([{ address: '172.22.3.203', family: 4 }], {
+    ...target.profile, privateDestinationApproval: approval,
+  }, target.profile.baseUrl), true);
+  assert.equal(resolvedAddressesAllowed([
+    { address: '172.22.3.203', family: 4 }, { address: '10.2.3.4', family: 4 },
+  ], { ...target.profile, privateDestinationApproval: approval }, target.profile.baseUrl), false);
+  assert.equal(resolvedAddressesAllowed([{ address: '127.0.0.1', family: 4 }], {
+    ...target.profile, privateDestinationApproval: approval,
+  }, target.profile.baseUrl), false);
+  await assert.rejects(validateCustomToolEndpoint(url, async () => [
+    { address: '172.22.3.203', family: 4 }, { address: '172.22.3.204', family: 4 },
+  ], { privateNetworkAccess: true, resolvePrivateDestinationApproval: async () => approval }), /ADDRESS_NOT_ALLOWED/);
+  await assert.rejects(validateCustomToolEndpoint(url, async () => [
+    { address: '169.254.169.254', family: 4 },
+  ], { privateNetworkAccess: true, resolvePrivateDestinationApproval: async () => approval }), /ADDRESS_NOT_ALLOWED/);
+  await assert.rejects(validateCustomToolEndpoint('https://stagingatomic.ictasnukleer.com.tr:8443/', async () => [
+    { address: '172.22.3.203', family: 4 },
+  ], { privateNetworkAccess: true, resolvePrivateDestinationApproval: async () => approval }), /ADDRESS_NOT_ALLOWED/);
+});
+
+test('custom tool execution rechecks the live destination approval before resolving or connecting', async () => {
+  let checks = 0;
+  await assert.rejects(executeHttpTool({
+    profile: {
+      baseUrl: new URL('https://stagingatomic.ictasnukleer.com.tr/'),
+      allowedHosts: ['stagingatomic.ictasnukleer.com.tr'],
+      trustedInternal: false,
+      privateNetworkAccess: true,
+      resolvePrivateDestinationApproval: async () => { checks++; return undefined; },
+    },
+    path: '/', queryMappings: {},
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    outputSchema, args: {}, timeoutMs: 1000, maxResponseBytes: 1000,
+  }), /PRIVATE_DESTINATION_NOT_APPROVED/);
+  assert.equal(checks, 1);
+});
+
+test('approval preview resolves only RFC1918 IPv4 answers and returns the exact origin', async () => {
+  const result = await resolvePrivateDestination('https://stagingatomic.ictasnukleer.com.tr:443/', async () => [
+    { address: '172.22.3.203', family: 4 }, { address: '10.1.2.3', family: 4 },
+  ]);
+  assert.deepEqual(result, {
+    hostname: 'stagingatomic.ictasnukleer.com.tr', port: 443,
+    addresses: ['10.1.2.3', '172.22.3.203'],
+  });
+  await assert.rejects(resolvePrivateDestination('https://unsafe.example/', async () => [
+    { address: '8.8.8.8', family: 4 },
+  ]), /ADDRESS_NOT_ALLOWED/);
+  await assert.rejects(resolvePrivateDestination('https://unsafe.example/', async () => [
+    { address: '172.22.3.203', family: 4 }, { address: '169.254.169.254', family: 4 },
+  ]), /ADDRESS_NOT_ALLOWED/);
 });
 
 test('database-approved development loopback HTTP remains loopback-only and is disabled in production', async () => {
@@ -213,6 +282,26 @@ test('custom output schemas project disallowed API fields before returning data 
         { products: [{ id: 'invalid', title: 'Laptop', price: 500, category: 'computers' }] },
         schema,
       ),
+    /OUTPUT_SCHEMA_MISMATCH/,
+  );
+});
+
+test('custom output JSON Schemas accept security classifications without changing response validation', () => {
+  const schema = {
+    type: 'object',
+    properties: {
+      total: { type: 'number', 'x-sitepilot-security': 'aggregate' },
+      employee: { type: 'string', 'x-sitepilot-security': 'personal' },
+    },
+    required: ['total', 'employee'],
+    additionalProperties: false,
+  };
+  assert.deepEqual(normalizeCustomToolOutput({ total: 123456789, employee: 'Person A' }, schema), {
+    total: 123456789,
+    employee: 'Person A',
+  });
+  assert.throws(
+    () => normalizeCustomToolOutput({ total: 'invalid', employee: 'Person A' }, schema),
     /OUTPUT_SCHEMA_MISMATCH/,
   );
 });

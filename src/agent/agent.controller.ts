@@ -86,7 +86,7 @@ export class AgentController {
   @ApiResponse({
     status: 200,
     description:
-      'SSE events: status (includes runId), stage, tool-start, tool-finish, sources, text-delta (assembled final answer), step-start, step-finish, cancelled, error, done.',
+      'SSE events: status (includes runId), stage, tool-start, tool-finish, clarification_required (question and missing field names), sources, text-delta (assembled final answer), step-start, step-finish, cancelled, error, done.',
   })
   async stream(
     @Body() body: AgentBody,
