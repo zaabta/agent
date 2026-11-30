@@ -60,10 +60,10 @@ async function api(path: string, token: string, body?: unknown): Promise<any> {
 async function login(): Promise<string> {
   const suppliedToken = process.env.SITEPILOT_DIAGNOSTIC_BEARER;
   if (suppliedToken) return suppliedToken;
-  const email = process.env.SITEPILOT_DIAGNOSTIC_EMAIL ?? (await promptHidden('SitePilot account email: '));
+  const email = process.env.SITEPILOT_DIAGNOSTIC_EMAIL ?? (await promptHidden('ICN AI account email: '));
   let password =
     process.env.SITEPILOT_DIAGNOSTIC_PASSWORD ??
-    (await promptHidden('SitePilot account password (hidden): '));
+    (await promptHidden('ICN AI account password (hidden): '));
   try {
     const response = await fetch(new URL('/api/auth/login', base), {
       method: 'POST',

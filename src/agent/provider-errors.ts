@@ -590,8 +590,8 @@ export function safeAgentErrorMessage(code: AgentErrorCategory): string {
       'The selected model does not support one of its configured parameters. Check its model settings.',
     MODEL_CONFIGURATION_FAILED:
       'The selected model rejected its configuration. Check the provider and structured output settings.',
-    TOOL_CATALOG_FAILED: 'SitePilot could not load the available workspace capabilities. Please retry.',
-    ROUTER_FAILED: 'SitePilot could not classify this request. Please retry.',
+    TOOL_CATALOG_FAILED: 'ICN AI could not load the available workspace capabilities. Please retry.',
+    ROUTER_FAILED: 'ICN AI could not classify this request. Please retry.',
   };
   return messages[code];
 }

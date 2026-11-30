@@ -10,7 +10,7 @@ if (!config.companyWorkspaceId) {
 NestFactory.createApplicationContext(DocumentWorkerModule, { logger: ['error', 'warn', 'log'] })
   .then((context) => {
     context.enableShutdownHooks();
-    console.log('SitePilot document worker is running');
+    console.log('ICN AI document worker is running');
   })
   .catch((error) => {
     console.error('Document worker failed to start', error);

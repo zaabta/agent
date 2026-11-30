@@ -47,7 +47,7 @@ export class AgentController {
   constructor(@Inject(AgentService) private readonly agent: AgentService) {}
 
   @Post('ask')
-  @ApiOperation({ summary: 'Ask SitePilot and return a synchronous JSON answer' })
+  @ApiOperation({ summary: 'Ask ICN AI and return a synchronous JSON answer' })
   @ApiBody({
     schema: {
       type: 'object',

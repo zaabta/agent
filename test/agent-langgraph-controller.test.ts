@@ -84,7 +84,7 @@ test('SSE propagates a sanitized Router catalog failure code without internal de
   });
   const frames = response.frames.join('');
   assert.match(frames, /event: error\ndata: .*"code":"TOOL_CATALOG_FAILED"/);
-  assert.match(frames, /SitePilot could not load the available workspace capabilities/);
+  assert.match(frames, /ICN AI could not load the available workspace capabilities/);
   assert.doesNotMatch(frames, /database|password|api.?key|internal/i);
   assert.doesNotMatch(frames, /event: done/);
   assert.equal(response.writableEnded, true);

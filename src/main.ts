@@ -21,9 +21,9 @@ async function main() {
   app.getHttpAdapter().getInstance().set('trust proxy', proxyHops);
   if (process.env.NODE_ENV !== 'production') {
     const swaggerConfig = new DocumentBuilder()
-      .setTitle('SitePilot AI API')
+      .setTitle('ICN AI API')
       .setDescription(
-        'SitePilot AI is a single-installation, multi-user API. Accounts use unique usernames and passwords. Protected routes require Authorization: Bearer <token>; rotating refresh tokens are HttpOnly cookies. Conversations and token analytics are user scoped; documents retain the shared installation workspace behavior. Global provider/model configuration and worker administration require the configured installation owner (INSTALLATION_OWNER_USER_ID). Document ingestion is asynchronous through BullMQ and TypeGraph; Agent POST /api/agent/stream returns SSE events and POST /api/agent/runs/{runId}/cancel is authenticated and owner scoped. Swagger is enabled only outside production.',
+        'ICN AI is a single-installation, multi-user API. Accounts use unique usernames and passwords. Protected routes require Authorization: Bearer <token>; rotating refresh tokens are HttpOnly cookies. Conversations and token analytics are user scoped; documents retain the shared installation workspace behavior. Global provider/model configuration and worker administration require the configured installation owner (INSTALLATION_OWNER_USER_ID). Document ingestion is asynchronous through BullMQ and TypeGraph; Agent POST /api/agent/stream returns SSE events and POST /api/agent/runs/{runId}/cancel is authenticated and owner scoped. Swagger is enabled only outside production.',
       )
       .setVersion('1.0')
       .addBearerAuth({ type: 'http', scheme: 'bearer', bearerFormat: 'JWT' }, 'bearer')
@@ -32,7 +32,7 @@ async function main() {
   }
   app.enableShutdownHooks();
   await app.listen(config.port, config.apiHost);
-  console.log(`SitePilot API listening on ${config.apiHost}:${config.port}`);
+  console.log(`ICN AI API listening on ${config.apiHost}:${config.port}`);
 }
 main().catch((error) => {
   console.error(error);
