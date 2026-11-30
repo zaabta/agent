@@ -37,6 +37,7 @@ services:
       dockerfile: Dockerfile
       secrets:
         - dtos_npm_token
+        - dtos_npm_email
     restart: unless-stopped
     env_file: .env
     environment:
@@ -70,6 +71,7 @@ services:
       dockerfile: Dockerfile
       secrets:
         - dtos_npm_token
+        - dtos_npm_email
     restart: unless-stopped
     command: ['node', 'dist/src/document-worker.js']
     env_file: .env
@@ -95,6 +97,7 @@ services:
       dockerfile: front/Dockerfile
       secrets:
         - dtos_npm_token
+        - dtos_npm_email
     restart: unless-stopped
     ports:
       - '${FRONTEND_PORT:-8080}:80'
