@@ -115,6 +115,10 @@ services:
     image: ollama/ollama:latest
     profiles: ['local-llm']
     restart: unless-stopped
+    environment:
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_KEEP_ALIVE: "5m"
     volumes:
       - sitepilot_ollama:/root/.ollama
     healthcheck:
