@@ -139,6 +139,7 @@ volumes:
 
   sitepilot_ollama:
     name: icnai_ollama
+    external: true
 
 secrets:
   dtos_npm_token:
