@@ -10,11 +10,11 @@ RUN corepack enable && \
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
 COPY front/package.json ./front/package.json
 
-RUN --mount=type=secret,id=dtos_npm_token,required=false \
+RUN --mount=type=secret,id=dtos_npm_token,required=true \
+    --mount=type=secret,id=dtos_npm_email,required=true \
     set -eu; \
-    if [ -s /run/secrets/dtos_npm_token ]; then \
-      export DTOS_NPM_TOKEN="$(cat /run/secrets/dtos_npm_token)"; \
-    fi; \
+    export DTOS_NPM_TOKEN="$(cat /run/secrets/dtos_npm_token)"; \
+    export DTOS_NPM_EMAIL="$(cat /run/secrets/dtos_npm_email)"; \
     pnpm install --frozen-lockfile
 
 COPY front ./front

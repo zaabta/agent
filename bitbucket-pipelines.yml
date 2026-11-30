@@ -22,6 +22,7 @@ pipelines:
               - corepack enable
               - corepack prepare pnpm@10.10.0 --activate
               - ': "${DTOS_NPM_TOKEN:?Configure the secured DTOS_NPM_TOKEN repository variable}"'
+              - ': "${DTOS_NPM_EMAIL:?Configure the secured DTOS_NPM_EMAIL repository variable}"'
               - pnpm install --frozen-lockfile
               - pnpm exec prisma generate
               - pnpm run lint:be
@@ -40,6 +41,7 @@ pipelines:
               - corepack enable
               - corepack prepare pnpm@10.10.0 --activate
               - ': "${DTOS_NPM_TOKEN:?Configure the secured DTOS_NPM_TOKEN repository variable}"'
+              - ': "${DTOS_NPM_EMAIL:?Configure the secured DTOS_NPM_EMAIL repository variable}"'
               - pnpm install --frozen-lockfile
               - pnpm --dir front run lint
               - pnpm --dir front run typecheck
