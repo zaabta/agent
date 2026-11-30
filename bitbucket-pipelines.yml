@@ -5,17 +5,15 @@ pipelines:
   branches:
     main:
       - step:
-          name: Docker Build Checks
+          name: Deploy ICN AI to production
+          max-time: 90
+          deployment: production
           runs-on:
             - self.hosted
             - linux.shell
             - icnai
           script:
-            - export DOCKER_HOST=unix:///var/run/docker.sock
-            - ': "${DTOS_NPM_TOKEN:?Missing DTOS_NPM_TOKEN}"'
-            - ': "${DTOS_NPM_EMAIL:?Missing DTOS_NPM_EMAIL}"'
-            - cp .env.example .env
-            - docker compose --project-name icnai-ci build backend worker frontend
+            - bash scripts/deploy-production.sh
 
   custom:
     deploy-production:
