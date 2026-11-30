@@ -131,10 +131,14 @@ services:
 volumes:
   sitepilot_mastra_pg:
     name: agent_sitepilot_mastra_pg
+
   sitepilot_mastra_redis:
     name: agent_sitepilot_mastra_redis
+
   sitepilot_uploads:
+
   sitepilot_ollama:
+    name: icnai_ollama
 
 secrets:
   dtos_npm_token:
