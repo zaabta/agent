@@ -17,6 +17,10 @@ pipelines:
           - export DOCKER_HOST=unix:///var/run/docker.sock
           - ': "${DTOS_NPM_TOKEN:?Missing DTOS_NPM_TOKEN}"'
           - ': "${DTOS_NPM_EMAIL:?Missing DTOS_NPM_EMAIL}"'
+
+          - echo "Checking DTOS package authentication"
+          - docker run --rm -e DTOS_NPM_EMAIL -e DTOS_NPM_TOKEN -v "$PWD/.npmrc:/root/.npmrc:ro" node:22.18.0 npm view @ictas/storage-sdk@0.1.1 version
+
           - cp .env.example .env
           - docker compose --project-name icnai-ci build backend worker frontend
 
