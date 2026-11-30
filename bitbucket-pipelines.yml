@@ -12,6 +12,10 @@ pipelines:
     - parallel:
         - step:
             name: Backend checks
+            runs-on:
+              - self.hosted
+              - linux.shell
+              - icnai
             caches:
               - pnpm
             script:
@@ -26,6 +30,10 @@ pipelines:
               - pnpm run build:be
         - step:
             name: Frontend checks
+            runs-on:
+              - self.hosted
+              - linux.shell
+              - icnai
             caches:
               - pnpm
             script:
