@@ -13,6 +13,10 @@ model AppDocument {
   tenantId   String   @map("tenant_id")
   filename   String
   fileType   String   @map("file_type")
+  mimeType   String   @default("application/octet-stream") @map("mime_type")
+  storageProvider String @default("LOCAL") @map("storage_provider")
+  storageFolder String? @map("storage_folder")
+  storageStatus String @default("AVAILABLE") @map("storage_status")
   status     String   @default("processing")
   stage      String   @default("queued")
   progress   Int?
@@ -36,6 +40,7 @@ model AppDocument {
   @@unique([tenantId, checksum])
   @@index([tenantId, createdAt(sort: Desc)])
   @@index([tenantId, status, createdAt(sort: Desc)])
+  @@index([tenantId, storageProvider])
   @@map("app_documents")
 }
 
@@ -57,6 +62,9 @@ model AppDocumentVersion {
   embeddingModel     String?  @map("embedding_model")
   embeddingDimensions Int?    @map("embedding_dimensions")
   storageKey         String?  @map("storage_key")
+  storageProvider    String   @default("LOCAL") @map("storage_provider")
+  storageFolder      String?  @map("storage_folder")
+  storageStatus      String   @default("AVAILABLE") @map("storage_status")
   jobId              String?  @unique @map("job_id")
   cancelRequested    Boolean  @default(false) @map("cancel_requested")
   publishRequested   Boolean  @default(false) @map("publish_requested")
@@ -70,6 +78,7 @@ model AppDocumentVersion {
   @@unique([documentId, versionNumber])
   @@unique([documentId, checksum])
   @@index([tenantId, documentId, uploadedAt(sort: Desc)])
+  @@index([tenantId, storageProvider])
   @@map("app_document_versions")
 }
 
@@ -157,6 +166,8 @@ model ConversationContext {
   summary        String?  @db.Text
   evidenceRefs   Json     @default("[]") @map("evidence_refs")
   activeSelection Json?   @map("active_selection")
+  pendingToolCall Json?   @map("pending_tool_call")
+  toolEvidence Json @default("[]") @map("tool_evidence")
   entities       Json     @default("[]")
   decisions      Json     @default("[]")
   updatedAt      DateTime @updatedAt @map("updated_at")
@@ -382,16 +393,131 @@ model CustomToolConnectionProfile {
   displayName    String   @map("display_name")
   baseUrl        String   @map("base_url") @db.Text
   allowLocalHttp Boolean  @default(false) @map("allow_local_http")
+  privateNetworkAccess Boolean @default(false) @map("private_network_access")
+  privateDestinationAddresses String[] @default([]) @map("private_destination_addresses")
   authStrategy   String   @default("NONE") @map("auth_strategy") @db.VarChar(40)
   tokenUrl       String?  @map("token_url") @db.Text
   clientId       String?  @map("client_id")
+  mcpServerUrl   String?  @map("mcp_server_url") @db.Text
+  mcpTransport   String?  @map("mcp_transport") @db.VarChar(32)
+  mcpAuthMode    String?  @map("mcp_auth_mode") @db.VarChar(24)
+  mcpAllowedTools String[] @default([]) @map("mcp_allowed_tools")
+  mcpDiscoveredTools Json @default("[]") @map("mcp_discovered_tools")
+  mcpConnectionStatus String @default("DISCONNECTED") @map("mcp_connection_status") @db.VarChar(24)
+  mcpLastDiscoveryAt DateTime? @map("mcp_last_discovery_at")
   enabled        Boolean  @default(true)
   createdAt      DateTime @default(now()) @map("created_at")
   updatedAt      DateTime @updatedAt @map("updated_at")
+  privateDestinationApprovals PrivateDestinationApproval[]
 
   @@id([tenantId, id])
   @@index([tenantId, enabled])
   @@map("custom_tool_connection_profiles")
+}
+
+model McpToolExecution {
+  id               String   @id @default(uuid()) @db.Uuid
+  tenantId         String   @map("tenant_id")
+  profileId        String   @map("profile_id")
+  userId           String   @map("user_id")
+  toolName         String   @map("tool_name") @db.VarChar(128)
+  logicalRequestId String   @map("logical_request_id")
+  conversationId   String?  @map("conversation_id") @db.Uuid
+  latencyMs        Int      @map("latency_ms")
+  success          Boolean
+  errorCategory    String?  @map("error_category") @db.VarChar(64)
+  arguments        Json?
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  @@index([tenantId, profileId, createdAt(sort: Desc)])
+  @@index([logicalRequestId])
+  @@index([conversationId, createdAt(sort: Desc)])
+  @@map("mcp_tool_executions")
+}
+
+model McpServerSettings {
+  tenantId          String   @id @map("tenant_id")
+  enabled           Boolean  @default(false)
+  maskPersonalData  Boolean  @default(true) @map("mask_personal_data")
+  maskFields        String[] @default([]) @map("mask_fields")
+  maxResponseBytes  Int      @default(262144) @map("max_response_bytes")
+  rateLimitPerMinute Int     @default(60) @map("rate_limit_per_minute")
+  updatedBy         String?  @map("updated_by") @db.Uuid
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  @@map("mcp_server_settings")
+}
+
+model McpToolExposure {
+  tenantId    String   @map("tenant_id")
+  toolId      String   @map("tool_id") @db.VarChar(160)
+  enabled     Boolean  @default(false)
+  readOnly    Boolean  @default(false) @map("read_only")
+  sensitivity String   @default("CONFIDENTIAL") @db.VarChar(24)
+  maskFields  String[] @default([]) @map("mask_fields")
+  updatedBy   String?  @map("updated_by") @db.Uuid
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@id([tenantId, toolId])
+  @@map("mcp_tool_exposures")
+}
+
+model McpOAuthClient {
+  id         String    @id @default(uuid()) @db.Uuid
+  tenantId   String    @map("tenant_id")
+  userId     String    @map("user_id") @db.Uuid
+  clientId   String    @unique @map("client_id") @db.VarChar(128)
+  name       String    @db.VarChar(120)
+  secretHash String    @map("secret_hash") @db.VarChar(64)
+  allowedTools Json?     @map("allowed_tools")
+  revokedAt  DateTime? @map("revoked_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+  tokens     McpOAuthToken[]
+
+  @@index([tenantId, createdAt(sort: Desc)])
+  @@index([userId, tenantId])
+  @@map("mcp_oauth_clients")
+}
+
+model McpOAuthToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  tokenHash String    @unique @map("token_hash") @db.VarChar(64)
+  clientId  String    @map("client_id") @db.VarChar(128)
+  tenantId  String    @map("tenant_id")
+  userId    String    @map("user_id") @db.Uuid
+  expiresAt DateTime  @map("expires_at")
+  revokedAt DateTime? @map("revoked_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+  client    McpOAuthClient @relation(fields: [clientId], references: [clientId], onDelete: Cascade)
+
+  @@index([clientId, expiresAt])
+  @@index([tenantId, userId, expiresAt])
+  @@map("mcp_oauth_tokens")
+}
+
+model PrivateDestinationApproval {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @map("tenant_id")
+  profileId   String   @map("profile_id")
+  hostname    String   @db.VarChar(253)
+  port        Int
+  addresses   String[]
+  status      String   @db.VarChar(16)
+  requestedBy String   @map("requested_by") @db.Uuid
+  reviewedBy  String?  @map("reviewed_by") @db.Uuid
+  reviewedAt  DateTime? @map("reviewed_at")
+  approvedBy  String?  @map("approved_by") @db.Uuid
+  approvedAt  DateTime? @map("approved_at")
+  revokedBy   String?  @map("revoked_by") @db.Uuid
+  revokedAt   DateTime? @map("revoked_at")
+  expiresAt   DateTime? @map("expires_at")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+  profile     CustomToolConnectionProfile @relation(fields: [tenantId, profileId], references: [tenantId, id], onDelete: Cascade)
+
+  @@index([tenantId, profileId, status, createdAt(sort: Desc)])
+  @@index([hostname, port, status])
+  @@map("private_destination_approvals")
 }
 
 model CustomToolConnectionCredential {
