@@ -152,4 +152,4 @@ networks:
     driver: bridge
     ipam:
       config:
-        - subnet: 10.250.211.0/24
+        - subnet: ${ICNAI_DOCKER_SUBNET:?Docker subnet is required}
