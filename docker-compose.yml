@@ -39,7 +39,7 @@ services:
         - dtos_npm_token
         - dtos_npm_email
     restart: unless-stopped
-    env_file: .env
+    env_file: ${ICNAI_ENV_FILE:-.env}
     environment:
       NODE_ENV: production
       API_HOST: 0.0.0.0
@@ -74,7 +74,7 @@ services:
         - dtos_npm_email
     restart: unless-stopped
     command: ['node', 'dist/src/document-worker.js']
-    env_file: .env
+    env_file: ${ICNAI_ENV_FILE:-.env}
     environment:
       NODE_ENV: production
       DATABASE_URL: postgres://sitepilot:${POSTGRES_PASSWORD:-sitepilot}@db:5432/sitepilot

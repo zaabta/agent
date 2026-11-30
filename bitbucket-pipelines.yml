@@ -67,3 +67,15 @@ pipelines:
             - test -w /opt/icnai
             - df -h /
             - free -h
+
+    deploy-production:
+      - step:
+          name: Deploy ICN AI
+          max-time: 90
+          deployment: production
+          runs-on:
+            - self.hosted
+            - linux.shell
+            - icnai
+          script:
+            - bash scripts/deploy-production.sh
