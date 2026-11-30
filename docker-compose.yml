@@ -68,6 +68,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      secrets:
+        - dtos_npm_token
     restart: unless-stopped
     command: ['node', 'dist/src/document-worker.js']
     env_file: .env
