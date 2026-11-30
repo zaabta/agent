@@ -132,3 +132,5 @@ volumes:
 secrets:
   dtos_npm_token:
     environment: DTOS_NPM_TOKEN
+  dtos_npm_email:
+    environment: DTOS_NPM_EMAIL
