@@ -29,7 +29,8 @@ COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/prisma ./prisma
 COPY --from=build /app/src ./src
-RUN mkdir -p /app/.sitepilot-data/uploads && chown -R node:node /app
+RUN mkdir -p /app/.sitepilot-data/uploads && \
+    chown -R node:node /app/.sitepilot-data
 USER node
 EXPOSE 3220
 CMD ["node", "dist/src/main.js"]
