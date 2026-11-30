@@ -43,7 +43,7 @@ services:
     environment:
       NODE_ENV: production
       API_HOST: 0.0.0.0
-      DATABASE_URL: postgres://sitepilot:${POSTGRES_PASSWORD:-sitepilot}@db:5432/sitepilot
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
       REDIS_URL: redis://redis:6379
       OLLAMA_BASE_URL: http://ollama:11434
       UPLOAD_DIR: /app/.sitepilot-data/uploads
@@ -77,7 +77,7 @@ services:
     env_file: ${ICNAI_ENV_FILE:-.env}
     environment:
       NODE_ENV: production
-      DATABASE_URL: postgres://sitepilot:${POSTGRES_PASSWORD:-sitepilot}@db:5432/sitepilot
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
       REDIS_URL: redis://redis:6379
       OLLAMA_BASE_URL: http://ollama:11434
       UPLOAD_DIR: /app/.sitepilot-data/uploads
