@@ -3,6 +3,9 @@ import { test } from 'node:test';
 import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
 import { PDFParse } from 'pdf-parse';
+import { config } from '../src/config.js';
+import { DOCUMENT_EXTRACTION_DEFAULTS, parseOcrConfiguration } from '../src/documents/extraction-config.js';
+import { extractImageText } from '../src/documents/ocr-extractor.js';
 import { extractableTextCoverage, formatPdfTables, parseDocument } from '../src/documents/parser.js';
 
 async function docxFixture() {
@@ -32,7 +35,7 @@ function pdfPagesFixture(texts: string[]) {
   texts.forEach((text, index) => {
     const pageId = pageIds[index]!;
     const contentId = pageId + 1;
-    const stream = `BT /F1 12 Tf 72 720 Td (${text}) Tj ET`;
+    const stream = text === '__vector__' ? '0 g 72 720 20 20 re f' : `BT /F1 12 Tf 72 720 Td (${text}) Tj ET`;
     bodies.push(
       `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${contentId} 0 R >>`,
     );
@@ -71,49 +74,41 @@ test('parses DOCX paragraphs and headings from an OOXML package', async () => {
   assert.match(result.text, /Table row: Enterprise \| 73 credits/);
 });
 
-test('extracts text PDFs normally and sends scanned pages to local vision instead of OCR_REQUIRED', async (t) => {
-  const result = await parseDocument('terms.pdf', pdfFixture('Enterprise price is 42 credits. '.repeat(40)));
-  assert.match(result.text, /Page 1:/);
-  assert.match(result.text, /Enterprise price is 42 credits/);
-  const scanned = pdfFixture('');
-  const previousModel = process.env.OLLAMA_VISION_MODEL;
-  process.env.OLLAMA_VISION_MODEL = 'fixture-vision';
+test('extracts native PDF text directly and routes scanned pages to dedicated local Ollama OCR', async (t) => {
   let calls = 0;
   t.mock.method(globalThis, 'fetch', async (_url: URL, init?: RequestInit) => {
     calls++;
     const body = JSON.parse(String(init?.body));
-    assert.equal(body.model, 'fixture-vision');
+    assert.equal(body.model, 'glm-ocr:latest');
     assert.ok(body.messages[0].images[0]);
-    return Response.json({ message: { content: JSON.stringify({ text: 'Scanned resume text' }) } });
+    assert.match(body.messages[0].content, /^Text Recognition:/);
+    return Response.json({ model: body.model, done: true, done_reason: 'stop', prompt_eval_count: 10, eval_count: 4, message: { content: 'Scanned resume text · Çağrı 00123 · 12,50 · 2026-02-03' } });
   });
-  try {
-    const parsed = await parseDocument('scan.pdf', scanned);
-    assert.match(parsed.text, /Page 1:\nScanned resume text/);
-    assert.equal(calls, 1);
-  } finally {
-    if (previousModel === undefined) delete process.env.OLLAMA_VISION_MODEL;
-    else process.env.OLLAMA_VISION_MODEL = previousModel;
-  }
+  const result = await parseDocument('terms.pdf', pdfFixture('Enterprise price is 42 credits. '.repeat(40)));
+  assert.match(result.text, /Page 1:/);
+  assert.match(result.text, /Enterprise price is 42 credits/);
+  assert.equal(calls, 0);
+  const scanned = pdfFixture('__vector__');
+  const parsed = await parseDocument('scan.pdf', scanned);
+  assert.match(parsed.text, /Page 1:\nScanned resume text · Çağrı 00123 · 12,50 · 2026-02-03/);
+  assert.equal(parsed.extraction?.pages[0]?.mode, 'OCR');
+  assert.equal(calls, 1);
 });
 
-test('mixed PDFs preserve searchable pages and OCR only sparse pages with original page numbers', async (t) => {
-  const previousModel = process.env.OLLAMA_VISION_MODEL;
-  process.env.OLLAMA_VISION_MODEL = 'fixture-vision';
+test('mixed PDFs preserve native pages and OCR only sparse pages with original page numbers', async (t) => {
   let calls = 0;
-  t.mock.method(globalThis, 'fetch', async () => {
+  t.mock.method(globalThis, 'fetch', async (_url: URL, init?: RequestInit) => {
     calls++;
-    return Response.json({ message: { content: JSON.stringify({ text: 'OCR content from page two' }) } });
+    const body = JSON.parse(String(init?.body));
+    return Response.json({ model: body.model, done: true, done_reason: 'stop', message: { content: 'OCR content from page two' } });
   });
-  try {
-    const nativeText = 'Searchable page one says native text. '.repeat(40);
-    const parsed = await parseDocument('mixed.pdf', pdfPagesFixture([nativeText, '']));
-    assert.match(parsed.text, /Page 1:\nSearchable page one says native text\./);
-    assert.match(parsed.text, /Page 2:\nOCR content from page two/);
-    assert.equal(calls, 1);
-  } finally {
-    if (previousModel === undefined) delete process.env.OLLAMA_VISION_MODEL;
-    else process.env.OLLAMA_VISION_MODEL = previousModel;
-  }
+  const nativeText = 'Searchable page one says native text. '.repeat(40);
+  const parsed = await parseDocument('mixed.pdf', pdfPagesFixture([nativeText, '__vector__']));
+  assert.match(parsed.text, /Page 1:\nSearchable page one says native text\./);
+  assert.match(parsed.text, /Page 2:\nOCR content from page two/);
+  assert.equal(parsed.extraction?.pages[0]?.mode, 'NATIVE');
+  assert.equal(parsed.extraction?.pages[1]?.mode, 'OCR');
+  assert.equal(calls, 1);
 });
 
 test('PDF text coverage identifies image-only pages and gives searchable pages a full score', () => {
@@ -141,13 +136,59 @@ test('engineering PDF table extraction retains each measurement with its origina
   assert.match(parsed.text, /Page 1:[\s\S]*Table 1, row 2: Footing=F2 \| Size=2500 x 3200 \| Depth=750/);
 });
 
-test('scanned PDF without a local vision model fails once with an actionable configuration code', async () => {
-  const previousModel = process.env.OLLAMA_VISION_MODEL;
-  delete process.env.OLLAMA_VISION_MODEL;
+test('unavailable configured OCR model fails explicitly without Vision fallback', async (t) => {
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls++;
+    return new Response(null, { status: 404 });
+  });
+  await assert.rejects(() => parseDocument('scan.pdf', pdfFixture('__vector__')), /DOCUMENT_OCR_MODEL_UNAVAILABLE/);
+  assert.equal(calls, 1);
+});
+
+test('hybrid page retains native text and adds OCR text without duplicating exact lines', async (t) => {
+  t.mock.method(PDFParse.prototype, 'getImage', async () => ({
+    pages: [{ pageNumber: 1, images: [{ width: 2550, height: 3300 }] }],
+  }) as never);
+  t.mock.method(PDFParse.prototype, 'getScreenshot', async () => ({
+    pages: [{ data: Buffer.from('synthetic-render') }],
+  }) as never);
+  t.mock.method(globalThis, 'fetch', async (_url: URL, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body));
+    return Response.json({ model: body.model, done: true, done_reason: 'stop', message: { content: 'Searchable block\nScanned block' } });
+  });
+  const parsed = await parseDocument('hybrid.pdf', pdfFixture('Searchable block'), undefined, undefined, {
+    ...parseOcrConfiguration(DOCUMENT_EXTRACTION_DEFAULTS),
+    nativeMinChars: 1,
+    nativeMinCoverage: 0,
+  });
+  assert.equal(parsed.extraction?.pages[0]?.mode, 'HYBRID');
+  assert.equal(parsed.text.match(/Searchable block/g)?.length, 1);
+  assert.match(parsed.text, /Scanned block/);
+});
+
+test('empty scanned pages retain page metadata without indexing placeholder text', async (t) => {
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls++;
+    return Response.json({ done: true, message: { content: '' } });
+  });
+  const parsed = await parseDocument('empty-scan.pdf', pdfFixture(''));
+  assert.equal(parsed.text, '');
+  assert.deepEqual(parsed.extraction?.pages, [{ pageNumber: 1, mode: 'EMPTY', nativeChars: 0, extractedChars: 0, renderedWidth: 2550, renderedHeight: 3300 }]);
+  assert.equal(calls, 0);
+});
+
+test('truncated OCR responses fail explicitly and external Ollama endpoints are rejected', async (t) => {
+  const settings = parseOcrConfiguration(DOCUMENT_EXTRACTION_DEFAULTS);
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ done: true, done_reason: 'length', message: { content: 'partial' } }));
+  await assert.rejects(() => extractImageText(Buffer.from('synthetic'), settings), /DOCUMENT_OCR_INCOMPLETE/);
+  const originalEndpoint = config.ollamaUrl;
+  config.ollamaUrl = 'https://ollama.example.invalid';
   try {
-    await assert.rejects(() => parseDocument('scan.pdf', pdfFixture('')), /OCR_VISION_NOT_CONFIGURED/);
+    await assert.rejects(() => extractImageText(Buffer.from('synthetic'), settings), /DOCUMENT_OCR_REQUIRES_APPROVED_LOCAL_OLLAMA/);
   } finally {
-    if (previousModel !== undefined) process.env.OLLAMA_VISION_MODEL = previousModel;
+    config.ollamaUrl = originalEndpoint;
   }
 });
 

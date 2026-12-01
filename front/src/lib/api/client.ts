@@ -48,6 +48,7 @@ import {
   llmModelSchema,
   llmProviderSchema,
   llmRoleConfigurationsSchema,
+  llmRuntimeSettingsSchema,
   privacyConfigurationSchema,
   privacyDocumentClassificationSchema,
   privacyDocumentClassificationsSchema,
@@ -639,6 +640,16 @@ export const api = {
       signal,
     });
     return llmRoleConfigurationsSchema.parse(data);
+  },
+  async llmRuntimeSettings(signal?: AbortSignal) {
+    requireBase();
+    const { data } = await http.get("/api/admin/llm/settings", { signal });
+    return llmRuntimeSettingsSchema.parse(data);
+  },
+  async updateLlmRuntimeSettings(settings: Record<string, string>) {
+    requireBase();
+    const { data } = await http.post("/api/admin/llm/settings", settings);
+    return llmRuntimeSettingsSchema.parse(data);
   },
   async privacyConfiguration(tenantId?: string, signal?: AbortSignal) {
     requireBase();

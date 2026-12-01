@@ -305,6 +305,10 @@ export const llmRoleConfigurationsSchema = z.object({
   planner: llmRoleConfigurationSchema,
   answer: llmRoleConfigurationSchema,
 });
+export const llmRuntimeSettingsSchema = z.object({
+  settings: z.record(z.string(), z.string()),
+  secrets: z.record(z.string(), z.boolean()),
+});
 export const privacyPolicySchema = z.object({
   id: z.string(),
   name: z.string(),

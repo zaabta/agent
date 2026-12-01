@@ -15,6 +15,8 @@ const { apiMocks, authState } = vi.hoisted(() => ({
     llmProviders: vi.fn(),
     llmModels: vi.fn(),
     llmRoleConfigurations: vi.fn(),
+    llmRuntimeSettings: vi.fn(),
+    updateLlmRuntimeSettings: vi.fn(),
     llmUsageSummary: vi.fn(),
     llmUsageDaily: vi.fn(),
     llmUsageByModel: vi.fn(),
@@ -68,6 +70,21 @@ const model = {
   local: true,
   validationStatus: "available",
 };
+const extractionSettings = {
+  settings: {
+    DOCUMENT_OCR_ENABLED: "true",
+    DOCUMENT_OCR_PROVIDER: "ollama",
+    DOCUMENT_OCR_MODEL: "glm-ocr:latest",
+    DOCUMENT_OCR_TIMEOUT_MS: "300000",
+    DOCUMENT_OCR_CONCURRENCY: "1",
+    DOCUMENT_OCR_MAX_OUTPUT_TOKENS: "6000",
+    DOCUMENT_PDF_RENDER_DPI: "300",
+    DOCUMENT_PDF_NATIVE_MIN_CHARS: "80",
+    DOCUMENT_PDF_NATIVE_MIN_COVERAGE: "0.16",
+    DOCUMENT_PDF_IMAGE_COVERAGE_THRESHOLD: "0.2",
+  },
+  secrets: {},
+};
 let roleSelection = {
   planner: { provider: "ollama", modelId: "qwen3:8b", source: "shared" },
   answer: { provider: "ollama", modelId: "qwen3:8b", source: "shared" },
@@ -104,6 +121,8 @@ beforeEach(() => {
     answer: { provider: "ollama", modelId: "qwen3:8b", source: "shared" },
   };
   apiMocks.llmRoleConfigurations.mockImplementation(async () => roleSelection);
+  apiMocks.llmRuntimeSettings.mockResolvedValue(extractionSettings);
+  apiMocks.updateLlmRuntimeSettings.mockResolvedValue(extractionSettings);
   apiMocks.llmUsageSummary.mockResolvedValue(usage);
   apiMocks.llmUsageDaily.mockResolvedValue({
     ...usage,
@@ -522,5 +541,20 @@ describe("LLM settings", () => {
     });
     expect(screen.queryByLabelText(/API key for/)).not.toBeInTheDocument();
     expect(screen.queryByText("Provider connections")).not.toBeInTheDocument();
+  });
+
+  it("shows independent local OCR settings and persists an enablement change", async () => {
+    renderFeature();
+    expect(await screen.findByText("Document text extraction (OCR)")).toBeInTheDocument();
+    expect(screen.getByText(/Ollama · local endpoint only/)).toBeInTheDocument();
+    expect(screen.getByLabelText("OCR model")).toHaveValue("glm-ocr:latest");
+    fireEvent.change(screen.getByLabelText("OCR enabled"), {
+      target: { value: "false" },
+    });
+    await waitFor(() =>
+      expect(apiMocks.updateLlmRuntimeSettings).toHaveBeenCalledWith({
+        DOCUMENT_OCR_ENABLED: "false",
+      }),
+    );
   });
 });

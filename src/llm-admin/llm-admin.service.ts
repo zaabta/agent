@@ -18,6 +18,7 @@ import {
 import { LLM_PROVIDER, LLM_ROLES } from './llm-admin.constants.js';
 import { LLM_PROVIDERS } from './provider-registry.js';
 import { modelEndpoint } from './runtime-model.js';
+import { DOCUMENT_EXTRACTION_DEFAULTS, parseOcrConfiguration } from '../documents/extraction-config.js';
 import {
   invalidatePrivacyPolicyCache,
   loadPrivacyPolicyConfig,
@@ -41,6 +42,7 @@ const defaults: Record<string, string> = {
   ANSWER_MAX_CONTEXT_CHARS: String(config.answerMaxContextChars),
   ANSWER_STREAM_MAX_DURATION_MS: String(config.answerStreamMaxDurationMs),
   TYPEGRAPH_MIN_SCORE: String(config.typegraphMinScore),
+  ...DOCUMENT_EXTRACTION_DEFAULTS,
 };
 export function supportsOpenAITools(id: string) {
   return /^(gpt-(?:4o|4\.1|5(?:\.\d+)?|6(?:\.\d+)?)(?:-|$)|o[34](?:-|$))/i.test(id);
@@ -248,6 +250,18 @@ export class LlmAdminService implements OnModuleInit {
   }
   async updateSettings(input: Record<string, unknown>, userId: string) {
     const current = await this.settings();
+    const extractionValues = { ...current.settings, ...input } as Record<string, string>;
+    try {
+      parseOcrConfiguration(extractionValues);
+    } catch {
+      throw new BadRequestException('INVALID_DOCUMENT_OCR_SETTING');
+    }
+    if (input.DOCUMENT_OCR_MODEL !== undefined) {
+      const modelId = extractionValues.DOCUMENT_OCR_MODEL;
+      const model = await this.prisma.registeredModel.findUnique({ where: { provider_modelId: { provider: 'ollama', modelId } } });
+      if (!model?.enabled || !model.available || !model.local)
+        throw new BadRequestException('DOCUMENT_OCR_MODEL_NOT_INSTALLED_LOCALLY');
+    }
     const targetProvider = String(input.AGENT_PROVIDER ?? current.settings.AGENT_PROVIDER);
     const targetModel = String(input.AGENT_MODEL ?? current.settings.AGENT_MODEL);
     if (

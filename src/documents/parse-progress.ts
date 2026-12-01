@@ -1,4 +1,10 @@
-export type ParseProgressStage = 'pdf_rendering' | 'vision_extraction';
+export type ParseProgressStage =
+  | 'page_inspection'
+  | 'native_extraction'
+  | 'pdf_rendering'
+  | 'ocr_extraction'
+  | 'hybrid_extraction'
+  | 'vision_extraction';
 
 export type ParseProgressEvent = {
   stage: ParseProgressStage;

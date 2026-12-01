@@ -12,6 +12,7 @@ import { WorkerMonitoringService } from './worker-monitoring.service.js';
 import { CHUNKER_VERSION, smartChunk } from './smart-chunker.js';
 import type { ParseProgressEvent } from './parse-progress.js';
 import { runWithUsageContext } from '../llm-admin/usage-recorder.js';
+import { DOCUMENT_EXTRACTION_DEFAULTS, parseOcrConfiguration } from './extraction-config.js';
 
 function isTransientFailure(error: unknown): boolean {
   if (error instanceof HttpException || error instanceof UnrecoverableError) return false;
@@ -246,6 +247,10 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
       }
     };
     const parseAbort = new AbortController();
+    const extractionSettingsRows = await this.prisma.runtimeSetting.findMany({
+      where: { key: { in: Object.keys(DOCUMENT_EXTRACTION_DEFAULTS) } },
+    });
+    const ocrSettings = parseOcrConfiguration(Object.fromEntries(extractionSettingsRows.map(({ key, value }) => [key, value])));
     let parseCancelled = false;
     const parseCancellationPoll = setInterval(() => {
       void cancelled()
@@ -268,12 +273,12 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
           logicalRequestId: data.documentId,
           runtime: {
             provider: 'ollama',
-            model: process.env.OLLAMA_VISION_MODEL || config.model,
+            model: ocrSettings.model,
             ollamaThink: false,
           },
           prisma: this.prisma,
         },
-        () => parseDocument(data.filename, buffer, parseAbort.signal, parseProgress),
+        () => parseDocument(data.filename, buffer, parseAbort.signal, parseProgress, ocrSettings),
       );
     } catch (error) {
       if (parseCancelled || (await cancelled())) {
@@ -458,6 +463,7 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
             originalFilename: data.filename,
             checksum: data.checksum,
             chunkerVersion: CHUNKER_VERSION,
+            ...(parsed.extraction ? { extraction: parsed.extraction } : {}),
           },
         },
         ingestAbort.signal,

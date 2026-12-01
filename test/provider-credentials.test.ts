@@ -144,6 +144,15 @@ test('credential replacement is encrypted at rest, effective immediately, audite
     assert.deepEqual(result, { provider: 'openai', configured: true, source: 'database' });
     assert.equal(JSON.stringify(rows.get('openai')).includes('test-openai-secret'), false);
     const settings = await service.settings();
+    assert.equal(settings.settings.DOCUMENT_OCR_MODEL, 'glm-ocr:latest');
+    await assert.rejects(
+      service.updateSettings({ DOCUMENT_OCR_PROVIDER: 'openai' }, 'super-admin'),
+      BadRequestException,
+    );
+    await assert.rejects(
+      service.updateSettings({ DOCUMENT_PDF_RENDER_DPI: '500' }, 'super-admin'),
+      BadRequestException,
+    );
     assert.deepEqual(Object.keys(settings.secrets).sort(), [
       'geminiConfigured',
       'openaiConfigured',

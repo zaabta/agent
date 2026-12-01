@@ -19,6 +19,7 @@ import { api, ApiError } from "../../lib/api/client";
 import { useAuth } from "../../lib/auth/AuthProvider";
 import type { z } from "zod";
 import { llmUsageLogSchema } from "../../lib/api/schemas";
+import { documentOcrText } from "./llm-management.i18n";
 
 type UsageLog = z.infer<typeof llmUsageLogSchema>;
 type LlmRole = "planner" | "answer";
@@ -92,6 +93,7 @@ function ownerPermissionMessage(error: unknown) {
 }
 
 export function LlmManagement() {
+  const ocrText = documentOcrText[typeof navigator !== "undefined" && navigator.language.toLowerCase().startsWith("tr") ? "tr" : "en"];
   const auth = useAuth();
   const qc = useQueryClient();
   const [filter, setFilter] = useState("7d");
@@ -135,6 +137,12 @@ export function LlmManagement() {
     enabled: !!auth.session,
     retry: 0,
   });
+  const ocrSettings = useQuery({
+    queryKey: ["llm-document-extraction-settings"],
+    queryFn: ({ signal }) => api.llmRuntimeSettings(signal),
+    enabled: !!auth.session,
+    retry: 0,
+  });
   const summary = useQuery({
     queryKey: ["llm-usage-summary", range],
     queryFn: ({ signal }) => api.llmUsageSummary(range.from, range.to, signal),
@@ -173,6 +181,7 @@ export function LlmManagement() {
       providers.refetch(),
       models.refetch(),
       roleConfigurations.refetch(),
+      ocrSettings.refetch(),
     ]);
     const denied = results.find(
       (result) => result.isError && ownerPermissionMessage(result.error),
@@ -183,6 +192,7 @@ export function LlmManagement() {
     providers.isSuccess &&
     models.isSuccess &&
     roleConfigurations.isSuccess &&
+    ocrSettings.isSuccess &&
     !managementIssue;
   const syncModels = useMutation({
     mutationFn: () => api.syncLlmModels(),
@@ -215,6 +225,15 @@ export function LlmManagement() {
       );
       setError("");
       await qc.invalidateQueries({ queryKey: ["llm-role-configurations"] });
+    },
+    onError: handleAdminError,
+  });
+  const updateOcrSettings = useMutation({
+    mutationFn: (settings: Record<string, string>) => api.updateLlmRuntimeSettings(settings),
+    onSuccess: async () => {
+      await ocrSettings.refetch();
+      setNotice(ocrText.saved);
+      setError("");
     },
     onError: handleAdminError,
   });
@@ -532,7 +551,7 @@ export function LlmManagement() {
           </p>
         ) : providers.isLoading ||
           models.isLoading ||
-          roleConfigurations.isLoading ? (
+          roleConfigurations.isLoading || ocrSettings.isLoading ? (
           <p className="loading-results">
             <LoaderCircle className="spin" size={16} /> Loading provider
             configuration…
@@ -540,16 +559,17 @@ export function LlmManagement() {
         ) : providers.isError ||
           models.isError ||
           roleConfigurations.isError ||
+          ocrSettings.isError ||
           managementIssue ? (
           <div className="inline-error" role="alert">
             <X size={15} />
             <span>
               {managementIssue ||
                 ownerPermissionMessage(
-                  providers.error ?? models.error ?? roleConfigurations.error,
+                  providers.error ?? models.error ?? roleConfigurations.error ?? ocrSettings.error,
                 ) ||
                 errorText(
-                  providers.error ?? models.error ?? roleConfigurations.error,
+                  providers.error ?? models.error ?? roleConfigurations.error ?? ocrSettings.error,
                 )}
             </span>
             <button type="button" onClick={() => void retryAdmin()}>
@@ -579,6 +599,44 @@ export function LlmManagement() {
                 "Select the model that writes answers for users.",
               )}
             </div>
+            <div className="llm-config-heading" style={{ marginTop: 24 }}>
+              <div>
+                <h3>{ocrText.title}</h3>
+                <p>{ocrText.description}</p>
+              </div>
+            </div>
+            <div className="llm-role-config-grid">
+              <label className="llm-role-card">
+                <span>{ocrText.enabled}</span>
+                <select aria-label={ocrText.enabled} value={ocrSettings.data!.settings.DOCUMENT_OCR_ENABLED} onChange={(event) => updateOcrSettings.mutate({ DOCUMENT_OCR_ENABLED: event.target.value })}>
+                  <option value="true">{ocrText.enabledOption}</option><option value="false">{ocrText.disabledOption}</option>
+                </select>
+                <span>{ocrText.provider}</span>
+              </label>
+              <label className="llm-role-card">
+                <span>{ocrText.model}</span>
+                <select aria-label={ocrText.model} value={ocrSettings.data!.settings.DOCUMENT_OCR_MODEL} onChange={(event) => updateOcrSettings.mutate({ DOCUMENT_OCR_MODEL: event.target.value })}>
+                  <option value={ocrSettings.data!.settings.DOCUMENT_OCR_MODEL}>{ocrSettings.data!.settings.DOCUMENT_OCR_MODEL} (configured)</option>
+                  {(models.data ?? []).filter((model) => model.provider === "ollama" && model.local && model.enabled && model.available).map((model) => <option key={model.id} value={model.modelId}>{model.displayName || model.modelId}</option>)}
+                </select>
+                <span>{ocrText.registerModel}</span>
+              </label>
+              {([
+                ["DOCUMENT_OCR_TIMEOUT_MS", ocrText.timeout],
+                ["DOCUMENT_OCR_CONCURRENCY", ocrText.concurrency],
+                ["DOCUMENT_OCR_MAX_OUTPUT_TOKENS", ocrText.outputTokens],
+                ["DOCUMENT_PDF_RENDER_DPI", ocrText.dpi],
+                ["DOCUMENT_PDF_NATIVE_MIN_CHARS", ocrText.nativeChars],
+                ["DOCUMENT_PDF_NATIVE_MIN_COVERAGE", ocrText.nativeCoverage],
+                ["DOCUMENT_PDF_IMAGE_COVERAGE_THRESHOLD", ocrText.imageCoverage],
+              ] as const).map(([key, label]) => (
+                <label className="llm-role-card" key={key}>
+                  <span>{label}</span>
+                  <input key={`${key}:${ocrSettings.data!.settings[key]}`} type="number" min={0} step={key.includes("COVERAGE") ? 0.01 : 1} defaultValue={ocrSettings.data!.settings[key]} onBlur={(event) => { if (event.currentTarget.value !== ocrSettings.data!.settings[key]) updateOcrSettings.mutate({ [key]: event.currentTarget.value }); }} />
+                </label>
+              ))}
+            </div>
+            <p className="llm-permission">{ocrText.unavailable}</p>
           </>
         )}
         {notice && (

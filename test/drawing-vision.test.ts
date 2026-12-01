@@ -7,8 +7,8 @@ import { Module } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { AuthService } from '../src/auth/auth.service.js';
 import { config } from '../src/config.js';
-import { DocumentsController } from './fixtures/quality-documents.js';
-import { DocumentsService } from './fixtures/quality-documents.js';
+import { DocumentsController } from '../src/documents/documents.controller.js';
+import { DocumentsService } from '../src/documents/documents.service.js';
 import { DocumentStorageService } from '../src/documents/document-storage.service.js';
 import { test } from 'node:test';
 import { parseDocument } from '../src/documents/parser.js';
@@ -20,7 +20,7 @@ const png = Buffer.from(
   'base64',
 );
 
-test('image and PDF drawing parsing keeps schedules, uncertainty and physical page references', async (t) => {
+test('standalone images use OCR while drawing PDFs keep OCR and visual evidence separate', async (t) => {
   const saved = process.env.OLLAMA_VISION_MODEL;
   process.env.OLLAMA_VISION_MODEL = 'fixture-vision';
   let requests = 0;
@@ -28,11 +28,12 @@ test('image and PDF drawing parsing keeps schedules, uncertainty and physical pa
     const body = JSON.parse(String(init?.body));
     const rendered = Buffer.from(body.messages[0].images[0], 'base64');
     assert.equal(rendered.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
-    assert.equal(body.model, 'fixture-vision');
     requests++;
-    if (body.messages[0].content.startsWith('Transcribe all readable text')) {
-      return Response.json({ message: { content: JSON.stringify({ text: 'supplier delay' }) } });
+    if (body.messages[0].content.startsWith('Text Recognition:')) {
+      assert.equal(body.model, 'glm-ocr:latest');
+      return Response.json({ model: body.model, done: true, done_reason: 'stop', message: { content: 'supplier delay' } });
     }
+    assert.equal(body.model, 'fixture-vision');
     return Response.json({
       message: {
         content: JSON.stringify({
@@ -51,28 +52,23 @@ test('image and PDF drawing parsing keeps schedules, uncertainty and physical pa
   });
   try {
     const pdf = (await qualityDocuments()).find((doc) => doc.filename.endsWith('.pdf'))!.buffer;
-    for (const [filename, bytes] of [
-      ['A101.png', png],
-      ['A101.drawing.pdf', pdf],
-    ] as const) {
-      const parsed = await parseDocument(filename, bytes);
-      const chunks = smartChunk(parsed.text, parsed.extension, {
-        documentId: 'drawing',
-        originalFilename: filename,
-      });
-      assert.equal(chunks[0]?.pageNumber, 1);
-      assert.match(chunks[0]!.content, /unverified/);
-      assert.match(chunks[0]!.content, /Visual dimension \(North\): 4000 mm/);
-      assert.match(chunks[0]!.content, /A101 \| \[unreadable\]/);
-      if (filename.endsWith('.pdf')) {
-        assert.match(parsed.text, /Embedded PDF text[^]*supplier delay/);
-        assert.ok(chunks.every((chunk) => chunk.pageNumber === 1));
-      }
-    }
-    assert.equal(requests, 2);
-    assert.match((await parseDocument('ordinary.pdf', pdf)).text, /supplier delay/);
-    await assert.rejects(parseDocument('invalid.png', Buffer.from('bad')), /INVALID_DRAWING_IMAGE/);
+    const image = await parseDocument('A101.png', png);
+    assert.equal(image.extraction?.pages[0]?.mode, 'OCR');
+    assert.match(image.text, /supplier delay/);
+    assert.equal(requests, 1);
+    const parsed = await parseDocument('A101.drawing.pdf', pdf);
+    const chunks = smartChunk(parsed.text, parsed.extension, { documentId: 'drawing', originalFilename: 'A101.drawing.pdf' });
+    assert.equal(chunks[0]?.pageNumber, 1);
+    assert.match(chunks[0]!.content, /unverified/);
+    assert.match(chunks[0]!.content, /Visual dimension \(North\): 4000 mm/);
+    assert.match(chunks[0]!.content, /A101 \| \[unreadable\]/);
+    assert.match(parsed.text, /Embedded PDF text[^]*supplier delay/);
+    assert.ok(chunks.every((chunk) => chunk.pageNumber === 1));
     assert.equal(requests, 3);
+    assert.match((await parseDocument('ordinary.pdf', pdf)).text, /supplier delay/);
+    assert.equal(requests, 4);
+    await assert.rejects(parseDocument('invalid.png', Buffer.from('bad')), /INVALID_DOCUMENT_IMAGE/);
+    assert.equal(requests, 4);
   } finally {
     if (saved === undefined) delete process.env.OLLAMA_VISION_MODEL;
     else process.env.OLLAMA_VISION_MODEL = saved;
