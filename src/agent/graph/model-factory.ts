@@ -26,7 +26,7 @@ export function langGraphModelOptions(snapshot: RuntimeModelSnapshot) {
   const model = snapshot.model.replace(new RegExp(`^${snapshot.provider}/`), '');
   return {
     model,
-    apiKey: snapshot.apiKey ?? provider.apiKeyFallback,
+    apiKey: snapshot.apiKey ?? ('apiKeyFallback' in provider ? provider.apiKeyFallback : undefined),
     ...(baseURL ? { configuration: { baseURL } } : {}),
     ...(requiresOpenAIResponsesApi(snapshot) ? { useResponsesApi: true } : {}),
     timeout: snapshot.requestTimeoutMs ?? 120_000,

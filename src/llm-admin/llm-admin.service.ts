@@ -16,7 +16,7 @@ import {
   PRIVACY_POLICY_TENANT_SETTING_KEY,
 } from '../privacy/privacy.constants.js';
 import { LLM_PROVIDER, LLM_ROLES } from './llm-admin.constants.js';
-import { LLM_PROVIDERS } from './provider-registry.js';
+import { LLM_PROVIDERS, PROVIDER_DESCRIPTORS, supportsOpenAITools, type ProviderDescriptor, type ProviderId } from './provider-registry.js';
 import { modelEndpoint } from './runtime-model.js';
 import { DOCUMENT_EXTRACTION_DEFAULTS, parseOcrConfiguration } from '../documents/extraction-config.js';
 import {
@@ -44,9 +44,7 @@ const defaults: Record<string, string> = {
   TYPEGRAPH_MIN_SCORE: String(config.typegraphMinScore),
   ...DOCUMENT_EXTRACTION_DEFAULTS,
 };
-export function supportsOpenAITools(id: string) {
-  return /^(gpt-(?:4o|4\.1|5(?:\.\d+)?|6(?:\.\d+)?)(?:-|$)|o[34](?:-|$))/i.test(id);
-}
+export { supportsOpenAITools } from './provider-registry.js';
 @Injectable()
 export class LlmAdminService implements OnModuleInit {
   constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
@@ -136,7 +134,7 @@ export class LlmAdminService implements OnModuleInit {
     const secrets = Object.fromEntries(
       await Promise.all(
         CLOUD_PROVIDERS.map(async (provider) => [
-          `${provider === 'google' ? 'gemini' : provider}Configured`,
+          `${PROVIDER_DESCRIPTORS[provider].displayName}Configured`,
           (await credentialStatus(this.prisma, provider)).configured,
         ]),
       ),
@@ -578,45 +576,31 @@ export class LlmAdminService implements OnModuleInit {
   async addModel(provider: string, modelId: string) {
     if (!modelId || modelId.length > 250 || /\s/.test(modelId))
       throw new BadRequestException('INVALID_MODEL_ID');
-    if (provider === 'google') {
-      if (!/^(google\/)?[A-Za-z0-9._-]+$/.test(modelId))
-        throw new BadRequestException('INVALID_GEMINI_MODEL_ID');
-      return this.prisma.registeredModel.upsert({
-        where: { provider_modelId: { provider, modelId } },
-        create: {
-          provider,
-          modelId,
-          available: Boolean((await effectiveCredential(this.prisma, 'google')).key),
-          validationStatus: 'unvalidated',
-        },
-        update: {},
-      });
-    }
-    if (provider === 'openai') {
-      if (!/^(gpt-[A-Za-z0-9._-]+|o[134](?:-[A-Za-z0-9._-]+)?)$/.test(modelId))
-        throw new BadRequestException('INVALID_OPENAI_MODEL_ID');
-      return this.prisma.registeredModel.upsert({
-        where: { provider_modelId: { provider, modelId } },
-        create: {
-          provider,
-          modelId,
-          available: false,
-          compatible: false,
-          validationStatus: 'unvalidated',
-        },
-        update: {},
-      });
-    }
-    throw new BadRequestException('UNSUPPORTED_MANUAL_MODEL_PROVIDER');
+    const providerDescriptor = Object.hasOwn(PROVIDER_DESCRIPTORS, provider)
+      ? PROVIDER_DESCRIPTORS[provider as ProviderId] as ProviderDescriptor
+      : undefined;
+    const descriptor = providerDescriptor?.manualModel;
+    if (!descriptor) throw new BadRequestException('UNSUPPORTED_MANUAL_MODEL_PROVIDER');
+    if (!descriptor.pattern.test(modelId)) throw new BadRequestException(descriptor.error);
+    const available = descriptor.defaults.available === 'credential'
+      ? Boolean((await effectiveCredential(this.prisma, provider as CloudProvider)).key)
+      : descriptor.defaults.available;
+    return this.prisma.registeredModel.upsert({
+      where: { provider_modelId: { provider, modelId } },
+      create: { provider, modelId, available, ...(descriptor.defaults.compatible !== undefined ? { compatible: descriptor.defaults.compatible } : {}), validationStatus: 'unvalidated' },
+      update: {},
+    });
   }
   async providers() {
     const state = await this.settings();
-    return [
-      { id: 'google', configured: state.secrets.geminiConfigured },
-      { id: 'openrouter', configured: state.secrets.openrouterConfigured },
-      { id: 'openai', configured: state.secrets.openaiConfigured },
-      { id: 'ollama', configured: true, baseUrl: config.ollamaUrl },
-    ];
+    return [...LLM_PROVIDERS]
+      .sort((left, right) => PROVIDER_DESCRIPTORS[left].settingsOrder - PROVIDER_DESCRIPTORS[right].settingsOrder)
+      .map((id) => {
+        const provider = PROVIDER_DESCRIPTORS[id];
+        return provider.category === 'local'
+          ? { id, configured: true, baseUrl: config.ollamaUrl }
+          : { id, configured: Boolean(state.secrets[`${provider.displayName}Configured`]) };
+      });
   }
   async saveCredential(provider: string, apiKey: string, userId: string) {
     if (!CLOUD_PROVIDERS.includes(provider as CloudProvider))
@@ -678,20 +662,10 @@ export class LlmAdminService implements OnModuleInit {
       throw new BadRequestException('UNSUPPORTED_CLOUD_PROVIDER');
     const credential = await effectiveCredential(this.prisma, provider as CloudProvider);
     if (!credential.key) throw new BadRequestException('PROVIDER_CREDENTIAL_NOT_CONFIGURED');
-    let url: string, headers: Record<string, string>;
-    if (provider === 'google') {
-      url = 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1';
-      headers = { 'x-goog-api-key': credential.key };
-    } else if (provider === 'openai') {
-      url = 'https://api.openai.com/v1/models';
-      headers = { authorization: `Bearer ${credential.key}` };
-    } else {
-      url = 'https://openrouter.ai/api/v1/auth/key';
-      headers = { authorization: `Bearer ${credential.key}` };
-    }
+    const request = PROVIDER_DESCRIPTORS[provider as CloudProvider].credentialTest!(credential.key);
     try {
-      const r = await fetch(url, {
-        headers,
+      const r = await fetch(request.url, {
+        headers: request.headers,
         signal: AbortSignal.timeout(10000),
       });
       return {
@@ -729,41 +703,15 @@ export class LlmAdminService implements OnModuleInit {
       compatible = model.compatible,
       detail = '';
     try {
-      if (model.provider === 'ollama') {
-        const r = await fetch(`${config.ollamaUrl.replace(/\/+$/, '')}/api/tags`, {
-          signal: AbortSignal.timeout(8000),
-        });
-        available =
-          r.ok && (((await r.json()) as any).models ?? []).some((m: any) => m.name === model.modelId);
-        detail = available ? 'installed' : 'not-installed';
-      } else if (model.provider === 'openrouter') {
-        const r = await fetch('https://openrouter.ai/api/v1/models', {
-          signal: AbortSignal.timeout(8000),
-        });
-        const data = r.ok ? ((await r.json()) as any) : null;
-        available = !!data?.data?.some(
-          (m: any) =>
-            m.id === model.modelId &&
-            (m.id.endsWith(':free') ||
-              (Number(m.pricing?.prompt) === 0 && Number(m.pricing?.completion) === 0)),
-        );
-        detail = available ? 'listed-free' : 'not-listed-free';
-      } else if (model.provider === 'openai') {
-        const key = (await effectiveCredential(this.prisma, 'openai')).key;
-        if (key) {
-          const r = await fetch(`https://api.openai.com/v1/models/${encodeURIComponent(model.modelId)}`, {
-            headers: { authorization: `Bearer ${key}` },
-            signal: AbortSignal.timeout(8000),
-          });
-          available = r.ok;
-          compatible = available && supportsOpenAITools(model.modelId);
-          detail = available ? (compatible ? 'available' : 'unsupported-capabilities') : 'not-available';
-        } else detail = 'credential-missing';
-      } else {
-        const key = (await effectiveCredential(this.prisma, 'google')).key;
-        available = Boolean(key);
-        detail = available ? 'credential-configured' : 'credential-missing';
-      }
+      const descriptor = PROVIDER_DESCRIPTORS[model.provider as ProviderId];
+      const apiKey = descriptor.category === 'cloud'
+        ? (await effectiveCredential(this.prisma, model.provider as CloudProvider)).key
+        : undefined;
+      const result: Awaited<ReturnType<ProviderDescriptor['probeModel']>> =
+        await descriptor.probeModel(model.modelId, apiKey);
+      available = result.available;
+      compatible = result.compatible ?? compatible;
+      detail = result.detail;
     } catch {
       detail = 'provider-unreachable';
     }

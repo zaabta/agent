@@ -1,9 +1,9 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import { CLOUD_PROVIDERS, PROVIDER_DESCRIPTORS } from './provider-registry.js';
-import type { CloudProvider } from './llm-admin.types.js';
+import type { CloudProvider } from './provider-registry.js';
 export { CLOUD_PROVIDERS } from './provider-registry.js';
-export type { CloudProvider } from './llm-admin.types.js';
+export type { CloudProvider } from './provider-registry.js';
 
 export type EncryptedCredential = { ciphertext: string; iv: string; authTag: string };
 

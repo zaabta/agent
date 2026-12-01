@@ -132,7 +132,9 @@ export async function resolveRuntimeModels(prisma: PrismaService): Promise<Runti
       role,
     };
   };
-  const [router, planner, answer] = await Promise.all([make('ROUTER'), make('PLANNER'), make('ANSWER')]);
+  const [router, planner, answer] = await Promise.all([
+    make(LLM_ROLE.ROUTER), make(LLM_ROLE.PLANNER), make(LLM_ROLE.ANSWER),
+  ]);
   return { router, planner, answer };
 }
 

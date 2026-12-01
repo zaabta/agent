@@ -3,7 +3,7 @@ import { HumanMessage, SystemMessage } from '@langchain/core/messages';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { config } from '../../config.js';
-import type { TypegraphService } from '../../scripts/deploy-typegraph.js';
+import type { TypegraphService } from '../../typegraph/typegraph.service.js';
 import type { StructuredDataService } from '../../documents/structured-data.service.js';
 import type { BackendTools } from '../tools/backend-tools.js';
 import type { AuthPrincipal } from '../../auth/auth.types.js';
@@ -24,6 +24,7 @@ import { createPlannerNode, type AgentPlan, type PlannerState } from './planner-
 import { createAnswerProvider } from './answer-provider.js';
 import { createEvidencePreparationNodes } from './evidence-preparation-nodes.js';
 import { createLangGraphModel } from './model-factory.js';
+import { CLARIFICATION_SYSTEM_PROMPT } from './agent-prompts.js';
 import { CustomToolError, classifyCustomToolFailure } from '../tools/custom-http-tool.js';
 import type {
   GraphTurn,
@@ -215,9 +216,7 @@ export function createLangGraphOrchestrator(deps: {
       const startedAt = performance.now();
       const raw: any = await privacy.invoke(model,
         [
-          new SystemMessage(
-            'Ask exactly one concise clarification question in the same language as the current user request. Request only the listed missing or invalid input fields. Do not guess values or explain backend behavior. Return only the structured question.',
-          ),
+          new SystemMessage(CLARIFICATION_SYSTEM_PROMPT),
           new HumanMessage(
             JSON.stringify({
               request: state.message,

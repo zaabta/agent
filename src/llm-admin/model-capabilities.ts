@@ -1,22 +1,23 @@
 import type { RuntimeModelSnapshot } from './runtime-model.js';
+import { PROVIDER_DESCRIPTORS, type ProviderDescriptor } from './provider-registry.js';
+import { LLM_PROVIDER } from './llm-admin.constants.js';
 
 export type StructuredOutputMethod = 'jsonSchema' | 'functionCalling' | 'jsonMode';
 
-/** OpenAI reasoning families accept only the API default temperature. Registry metadata can override this per model. */
+const descriptor = (model: RuntimeModelSnapshot): ProviderDescriptor | undefined =>
+  Object.hasOwn(PROVIDER_DESCRIPTORS, model.provider)
+    ? PROVIDER_DESCRIPTORS[model.provider as keyof typeof PROVIDER_DESCRIPTORS] as ProviderDescriptor
+    : undefined;
+
 export function openAIModelSupportsTemperature(modelId: string): boolean {
-  return !/^(?:o[1-9](?:-|$)|gpt-[5-9](?:\.\d+)?-(?:luna|sol|terra|astra|codex|reasoning)(?:-|$))/i.test(
-    modelId,
-  );
+  return PROVIDER_DESCRIPTORS[LLM_PROVIDER.OPENAI].modelPolicy?.supportsTemperature?.(modelId) ?? true;
 }
 
 export function modelSupportsTemperature(model: RuntimeModelSnapshot): boolean {
   const metadata = model.capabilities?.temperature;
   if (typeof metadata === 'boolean') return metadata;
-  if (model.provider === 'openai')
-    return openAIModelSupportsTemperature(model.model.replace(/^openai\//, ''));
-  // OpenRouter hosts models from many providers; omit the option until that model's registry metadata confirms support.
-  if (model.provider === 'openrouter') return false;
-  return true;
+  const policy = descriptor(model)?.modelPolicy?.supportsTemperature;
+  return policy ? policy(model.model.replace(new RegExp(`^${model.provider}/`), '')) : true;
 }
 
 /**
@@ -28,16 +29,16 @@ export function structuredOutputMethod(model: RuntimeModelSnapshot): StructuredO
   const configured = model.capabilities?.structuredOutputMethod;
   if (configured === 'jsonSchema' || configured === 'functionCalling' || configured === 'jsonMode')
     return configured;
-  if (model.provider === 'openai') return 'functionCalling';
-  return undefined;
+  return descriptor(model)?.modelPolicy?.structuredOutputMethod;
 }
 
 /** LangChain's current auto-detection does not yet route GPT-6 reasoning models through Responses. */
 export function requiresOpenAIResponsesApi(model: RuntimeModelSnapshot): boolean {
-  if (model.provider !== 'openai') return false;
+  const requiresForModel = descriptor(model)?.modelPolicy?.requiresResponsesApi;
+  if (!requiresForModel) return false;
   const configured = model.capabilities?.apiProtocol;
   if (configured === 'chatCompletions') return false;
   if (configured === 'responses') return true;
   const modelId = model.model.replace(/^openai\//, '');
-  return /^gpt-6(?:\.|-(?!chat))/i.test(modelId);
+  return requiresForModel(modelId);
 }

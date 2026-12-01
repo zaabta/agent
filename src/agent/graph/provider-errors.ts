@@ -18,6 +18,20 @@ export type AgentErrorCategory =
   | 'TOOL_CATALOG_FAILED'
   | 'ROUTER_FAILED';
 
+const AGENT_ERROR_POLICY: Record<AgentErrorCategory, { retryable: boolean }> = {
+  RATE_LIMITED: { retryable: true }, QUOTA_EXCEEDED: { retryable: false },
+  CONNECTION_FAILED: { retryable: true }, MODEL_UNAVAILABLE: { retryable: false },
+  TIMEOUT: { retryable: true }, PROVIDER_UNAVAILABLE: { retryable: true },
+  PROVIDER_AUTH_FAILED: { retryable: false }, PROVIDER_CREDITS_EXHAUSTED: { retryable: false },
+  UNSUPPORTED_MODEL_PARAMETER: { retryable: false }, MODEL_CONFIGURATION_FAILED: { retryable: false },
+  INVALID_MODEL_OUTPUT: { retryable: false }, OUTPUT_TRUNCATED: { retryable: false },
+  TOOL_EXECUTION_FAILED: { retryable: false }, TOOL_CATALOG_FAILED: { retryable: false }, ROUTER_FAILED: { retryable: false },
+};
+const AGENT_ERROR_CATEGORIES = new Set(Object.keys(AGENT_ERROR_POLICY));
+const PROVIDER_RETRYABLE_CODES = new Set<ProviderErrorCode>(
+  Object.entries(AGENT_ERROR_POLICY).filter(([, policy]) => policy.retryable).map(([code]) => code as ProviderErrorCode),
+);
+
 export interface SafeProviderFailure {
   code: ProviderErrorCode;
   retryable: boolean;
@@ -300,9 +314,7 @@ export function classifyProviderError(value: unknown, now = Date.now()): SafePro
     resultCode = 'PROVIDER_UNAVAILABLE';
     httpStatus = 503;
   } else return undefined;
-  const retryable = ['RATE_LIMITED', 'CONNECTION_FAILED', 'PROVIDER_UNAVAILABLE', 'TIMEOUT'].includes(
-    resultCode,
-  );
+  const retryable = PROVIDER_RETRYABLE_CODES.has(resultCode);
   const retryAfter = quota.retryAfterMs ?? providerRetryAfter;
   return {
     code: resultCode,
@@ -511,7 +523,7 @@ export function safeAgentFailure(value: unknown):
   if (value instanceof AgentRequestFailure)
     return {
       code: value.category,
-      retryable: value.context.retryable ?? false,
+      retryable: value.context.retryable ?? AGENT_ERROR_POLICY[value.category].retryable,
       ...(value.context.retryAfterMs !== undefined ? { retryAfterMs: value.context.retryAfterMs } : {}),
       ...(value.context.requestId ? { requestId: value.context.requestId } : {}),
       ...(value.context.telemetry ? { telemetry: value.context.telemetry } : {}),
@@ -519,33 +531,12 @@ export function safeAgentFailure(value: unknown):
   for (const error of errorChain(value)) {
     if (error.name === 'CustomToolError' && typeof error.category === 'string')
       return { code: 'TOOL_EXECUTION_FAILED', retryable: false };
-    if (
-      error.name === 'AgentRequestFailure' &&
-      Object.hasOwn(
-        {
-          INVALID_MODEL_OUTPUT: true,
-          OUTPUT_TRUNCATED: true,
-          TOOL_EXECUTION_FAILED: true,
-          QUOTA_EXCEEDED: true,
-          RATE_LIMITED: true,
-          TIMEOUT: true,
-          CONNECTION_FAILED: true,
-          MODEL_UNAVAILABLE: true,
-          PROVIDER_UNAVAILABLE: true,
-          PROVIDER_AUTH_FAILED: true,
-          PROVIDER_CREDITS_EXHAUSTED: true,
-          UNSUPPORTED_MODEL_PARAMETER: true,
-          MODEL_CONFIGURATION_FAILED: true,
-          TOOL_CATALOG_FAILED: true,
-          ROUTER_FAILED: true,
-        },
-        String(error.category),
-      )
-    ) {
+    if (error.name === 'AgentRequestFailure' && AGENT_ERROR_CATEGORIES.has(String(error.category))) {
       const context = record(error.context);
+      const category = error.category as AgentErrorCategory;
       return {
-        code: error.category as AgentErrorCategory,
-        retryable: context?.retryable === true,
+        code: category,
+        retryable: context?.retryable === true || (context?.retryable === undefined && AGENT_ERROR_POLICY[category].retryable),
         ...(typeof context?.retryAfterMs === 'number' ? { retryAfterMs: context.retryAfterMs } : {}),
         ...(typeof context?.requestId === 'string' ? { requestId: context.requestId } : {}),
         ...(record(context?.telemetry)

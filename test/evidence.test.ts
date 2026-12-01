@@ -20,12 +20,14 @@ test('evidence packages preserve scoped provenance and keep conversation context
     requestId: 'request-1',
     scope: { tenantId: 'tenant-1', userId: 'user-1' },
     toolResults: [
-      { name: 'documentSearch', result: { hits: [hit, hit] } },
+      { name: 'documentSearch', kind: 'documents', result: { hits: [hit, hit] } },
       {
-        name: 'dynamic-api',
-        result: { customToolId: 'custom-1', configurationVersion: 4, data: { total: 12 } },
+        name: 'custom-1',
+        kind: 'tool',
+        version: 4,
+        result: { total: 12 },
       },
-      { name: 'structuredDataAnalytics', result: { operation: 'SUM', total: 12 } },
+      { name: 'structuredDataAnalytics', kind: 'structured', result: { operation: 'SUM', total: 12 } },
     ],
     history: [{ role: 'assistant', content: 'Earlier value was 12.' }],
   });
