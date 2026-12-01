@@ -17,6 +17,7 @@ model AppDocument {
   storageProvider String @default("LOCAL") @map("storage_provider")
   storageFolder String? @map("storage_folder")
   storageStatus String @default("AVAILABLE") @map("storage_status")
+  privacyClassification String @default("UNKNOWN") @map("privacy_classification") @db.VarChar(24)
   status     String   @default("processing")
   stage      String   @default("queued")
   progress   Int?

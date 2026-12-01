@@ -98,6 +98,9 @@ import { McpClients } from "./features/tools/McpServers";
 import { McpServerManagement } from "./features/tools/McpServerManagement";
 import { Integrations } from "./features/tools/Integrations";
 import { AccountMenu } from "./components/AccountMenu";
+import { PrivacyManagement } from "./features/privacy/PrivacyManagement";
+import { DocumentClassifications } from "./features/privacy/DocumentClassifications";
+import { privacyLocale, privacyText } from "./features/privacy/privacy.i18n";
 
 type Page =
   | "Overview"
@@ -110,10 +113,11 @@ type Page =
   | "Documents"
   | "Search"
   | "Settings"
+  | "Privacy & Data Protection"
   | "User management";
 const navGroups: {
   label: string;
-  items: { label: Page; icon: typeof LayoutDashboard; path: string }[];
+  items: { label: Page; icon: typeof LayoutDashboard; path: string; adminOnly?: boolean }[];
 }[] = [
   {
     label: "WORKSPACE",
@@ -146,6 +150,12 @@ const navGroups: {
     label: "SETTINGS",
     items: [
       { label: "Settings", icon: Settings2, path: "/settings" },
+      {
+        label: "Privacy & Data Protection",
+        icon: ShieldCheck,
+        path: "/admin/privacy",
+        adminOnly: true,
+      },
       { label: "Integrations", icon: Plug, path: "/integrations" },
       { label: "Connection Profiles", icon: Plug, path: "/agent-studio/connections" },
     ],
@@ -450,9 +460,13 @@ function SigninStreamingAnswer() {
 function Shell() {
   const location = useLocation();
   const auth = useAuth();
-  const admin = canViewWorkerMonitoring(auth.session?.identity.role);
+  const admin = useAdminAccess();
+  const visibleGroups = navGroups.map((group) => ({
+    ...group,
+    items: group.items.filter((item) => !item.adminOnly || admin),
+  }));
   const visibleNav = [
-    ...navGroups.flatMap((group) => group.items),
+    ...visibleGroups.flatMap((group) => group.items),
     ...(admin
       ? [
           {
@@ -530,7 +544,7 @@ function Shell() {
           </span>
         </Link>
         <nav className="nav-list">
-          {navGroups.map((group) => (
+          {visibleGroups.map((group) => (
             <div className="nav-group" key={group.label}>
               <div className="nav-caption">{group.label}</div>
               <div className="nav-group-items">
@@ -548,7 +562,11 @@ function Shell() {
                     }}
                   >
                     <Icon size={17} />
-                    <span>{label}</span>
+                    <span>
+                      {label === "Privacy & Data Protection"
+                        ? privacyText[privacyLocale()].title
+                        : label}
+                    </span>
                     {label === "AI Agent" && (
                       <span className="nav-tag">AI</span>
                     )}
@@ -618,7 +636,11 @@ function Shell() {
           <div className="breadcrumbs">
             <span>Workspace</span>
             <span className="crumb-sep">/</span>
-            <b>{page}</b>
+            <b>
+              {page === "Privacy & Data Protection"
+                ? privacyText[privacyLocale()].title
+                : page}
+            </b>
           </div>
           <div className="top-actions">
             <button
@@ -671,6 +693,10 @@ function Shell() {
               element={<Navigate to="/" replace />}
             />
             <Route path="/settings" element={<Settings />} />
+            <Route
+              path="/admin/privacy"
+              element={admin ? <PrivacyManagement /> : <AccessDenied />}
+            />
           </Routes>
         </div>
       </main>
@@ -721,6 +747,7 @@ function agentToolLabel(tool: string) {
   return labels[tool] ?? "Running a workspace tool";
 }
 function DocumentsPage() {
+  const admin = useAdminAccess();
   return (
     <div className="documents-page">
       <PageIntro
@@ -730,8 +757,20 @@ function DocumentsPage() {
       />
       <DocumentUpload />
       <DocumentLibrary />
+      {admin && <DocumentClassifications />}
     </div>
   );
+}
+function useAdminAccess() {
+  const auth = useAuth();
+  const account = useQuery({
+    queryKey: ["auth-me", auth.session?.identity.userId],
+    queryFn: ({ signal }) => api.currentAccount(signal),
+    enabled: !!auth.session,
+    staleTime: 300_000,
+    retry: 0,
+  });
+  return canViewWorkerMonitoring(auth.session?.identity.role ?? account.data?.role);
 }
 function Overview() {
   const healthQuery = useQuery({

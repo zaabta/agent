@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { isInsufficientEvidenceReply } from '../src/agent/insufficient-evidence.js';
+import { isInsufficientEvidenceReply } from '../src/agent/graph/insufficient-evidence.js';
 
 test('short explicit excerpt-insufficiency replies do not become factual citations in AR/TR/EN', () => {
   for (const text of [

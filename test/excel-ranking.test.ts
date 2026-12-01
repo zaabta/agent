@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
 import * as XLSX from 'xlsx';
 import { parseDocument } from '../src/documents/parser.js';
-import { structuredSelectionSchema } from '../src/agent/structured-selection.js';
+import { structuredSelectionSchema } from '../src/agent/conversation/structured-selection.js';
 import { StructuredDataService } from '../src/documents/structured-data.service.js';
 
 test('ranks five employees from parsed Excel cells using PostgreSQL SQL and active tenant scope', async () => {

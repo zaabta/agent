@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
-import { McpClientManager } from '../src/agent/mcp-client-manager.js';
+import { McpClientManager } from '../src/agent/tools/mcp-client-manager.js';
 
 test('MCP client discovers tools, checks health, and invokes them with profile auth', async () => {
   const authorizedHeaders: string[] = [];

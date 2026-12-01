@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
-import { BackendTools } from '../src/agent/backend-tools.js';
+import { BackendTools } from '../src/agent/tools/backend-tools.js';
 import { encryptCredential } from '../src/llm-admin/provider-credentials.js';
 
 test('database MCP profiles flow through the tool registry and isolate per-user Atomic bearer credentials', async () => {

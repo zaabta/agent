@@ -301,8 +301,46 @@ export const llmRoleConfigurationSchema = z.object({
   source: z.enum(["role", "shared"]),
 });
 export const llmRoleConfigurationsSchema = z.object({
+  router: llmRoleConfigurationSchema,
   planner: llmRoleConfigurationSchema,
   answer: llmRoleConfigurationSchema,
+});
+export const privacyPolicySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  enabled: z.boolean(),
+  action: z.string(),
+  classification: z.string().optional(),
+  source: z.string().optional(),
+  documentClassification: z.string().optional(),
+  fieldPath: z.string().optional(),
+  providerTrust: z.string().optional(),
+  tenantId: z.string().optional(),
+  terms: z.array(z.string()).optional(),
+});
+export const privacyConfigurationSchema = z.object({
+  classifications: z.array(z.string()),
+  actions: z.array(z.string()),
+  rules: z.array(privacyPolicySchema),
+  sensitiveTerms: z.array(z.string()),
+  providerTrust: z.object({
+    effectiveEndpoint: z.string().optional(),
+    trusted: z.boolean(),
+    externalProviders: z.array(z.string()),
+  }),
+});
+export const privacyDocumentClassificationSchema = z.object({
+  id: z.string(),
+  tenantId: z.string(),
+  filename: z.string(),
+  privacyClassification: z.string(),
+  createdAt: z.string().optional(),
+});
+export const privacyDocumentClassificationsSchema = z.object({
+  documents: z.array(privacyDocumentClassificationSchema),
+  page: z.number(),
+  limit: z.number(),
+  total: z.number(),
 });
 export const llmUsageBucketSchema = z.object({
   period: z.string(),

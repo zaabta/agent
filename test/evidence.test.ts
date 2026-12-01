@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createEvidencePackage, resolveEvidenceSources } from '../src/agent/evidence.js';
+import { createEvidencePackage, resolveEvidenceSources } from '../src/agent/graph/evidence.js';
 
 test('evidence packages preserve scoped provenance and keep conversation context unverified', () => {
   const hit = {

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BackendTools, retryTransientCustomGet } from '../src/agent/backend-tools.js';
-import { CustomToolError } from '../src/agent/custom-http-tool.js';
-import { createAgentToolRegistry } from '../src/agent/tool-registry.js';
+import { BackendTools, retryTransientCustomGet } from '../src/agent/tools/backend-tools.js';
+import { CustomToolError } from '../src/agent/tools/custom-http-tool.js';
+import { createAgentToolRegistry } from '../src/agent/tools/tool-registry.js';
 import type { PrismaService } from '../src/prisma/prisma.service.js';
 import { decryptCredential, encryptCredential } from '../src/llm-admin/provider-credentials.js';
 

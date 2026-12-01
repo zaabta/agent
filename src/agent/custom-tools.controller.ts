@@ -16,14 +16,14 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiBody, ApiOperation, ApiProperty, ApiTags } from '@nestjs/swagger';
 import type { Request } from 'express';
-import { loopbackAddress } from './custom-http-tool.js';
+import { loopbackAddress } from './tools/custom-http-tool.js';
 import { ApiAuthGuard } from '../auth/api-auth.guard.js';
 import { AuthService } from '../auth/auth.service.js';
 import { CurrentPrincipal } from '../auth/current-principal.decorator.js';
 import { InstallationOwnerOnly } from '../auth/installation-owner.decorator.js';
 import { config } from '../config.js';
 import type { AuthPrincipal } from '../auth/auth.types.js';
-import { BackendTools } from './backend-tools.js';
+import { BackendTools } from './tools/backend-tools.js';
 import { credentialEncryptionAvailable } from '../llm-admin/provider-credentials.js';
 
 class ToolAuthDto {

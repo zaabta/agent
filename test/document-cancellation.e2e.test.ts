@@ -157,8 +157,8 @@ test(
       console.log(`cancellation E2E: active job ${active.jobId} remains terminal after TypeGraph rollback`);
 
       const { NestFactory } = await import('@nestjs/core');
-      const { TypegraphModule } = await import('../src/typegraph/typegraph.module.js');
-      const { TypegraphService } = await import('../src/typegraph/typegraph.service.js');
+      const { TypegraphModule } = await import('../src/scripts/deploy-typegraph.js');
+      const { TypegraphService } = await import('../src/scripts/deploy-typegraph.js');
       const context = await NestFactory.createApplicationContext(TypegraphModule, { logger: false });
       try {
         const search = await context.get(TypegraphService).searchDocuments(marker, 8);

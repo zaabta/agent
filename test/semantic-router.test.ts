@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { AuthPrincipal } from '../src/auth/auth.types.js';
-import { createSemanticRouter, type RouterState } from '../src/agent/semantic-router.js';
-import type { RouterModel } from '../src/agent/graph-model-types.js';
-import { safeAgentFailure } from '../src/agent/provider-errors.js';
+import { createSemanticRouter, type RouterState } from '../src/agent/graph/semantic-router.js';
+import type { RouterModel } from '../src/agent/graph/graph-model-types.js';
+import { safeAgentFailure } from '../src/agent/graph/provider-errors.js';
 
 const principal: AuthPrincipal = { userId: 'user-a', tenantId: 'tenant-a', authMethod: 'jwt' };
 const runtime = {
@@ -44,7 +44,13 @@ async function withCapturedErrors<T>(operation: (messages: string[]) => Promise<
 }
 
 const catalog = async () => [];
-const privacy = { mask: (value: string) => value };
+const privacy = {
+  mask: (value: string) => value,
+  protectEvidence: (value: unknown) => JSON.stringify(value),
+  setDestination: () => {},
+  allowValues: () => {},
+  invoke: <T>(model: { invoke(input: unknown, options?: unknown): Promise<T> }, input: unknown, options?: unknown) => model.invoke(input, options),
+};
 
 test('semantic router succeeds for ordinary conversation and reports its configured role', async () => {
   let completed = false;

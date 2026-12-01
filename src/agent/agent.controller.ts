@@ -30,7 +30,7 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { InstallationOwnerOnly } from '../auth/installation-owner.decorator.js';
-import { safeAgentClientResponse, safeAgentErrorMessage, safeAgentFailure } from './provider-errors.js';
+import { safeAgentClientResponse, safeAgentErrorMessage, safeAgentFailure } from './graph/provider-errors.js';
 import { AgentRunCancelledError, AgentRunCapacityError } from './active-run-registry.js';
 
 interface AgentBody {

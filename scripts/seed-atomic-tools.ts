@@ -2,7 +2,7 @@
 import 'dotenv/config';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from '../src/app.module.js';
-import { BackendTools } from '../src/agent/backend-tools.js';
+import { BackendTools } from '../src/agent/tools/backend-tools.js';
 
 async function main() {
   const userId = process.env.INSTALLATION_OWNER_USER_ID;

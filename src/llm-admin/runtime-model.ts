@@ -1,8 +1,11 @@
 import type { PrismaService } from '../prisma/prisma.service.js';
 import { config } from '../config.js';
-import { effectiveCredential, type CloudProvider } from '../llm-admin/provider-credentials.js';
+import { effectiveCredential, type CloudProvider } from './provider-credentials.js';
+import { LLM_ROLE } from './llm-admin.constants.js';
+import { CLOUD_PROVIDERS, PROVIDER_DESCRIPTORS } from './provider-registry.js';
+import type { LlmRole } from './llm-admin.types.js';
+export type { LlmRole } from './llm-admin.types.js';
 
-export type LlmRole = 'ROUTER' | 'PLANNER' | 'ANSWER';
 export interface RuntimeModelSnapshot {
   provider: string;
   model: string;
@@ -22,6 +25,12 @@ export interface RuntimeModelRolesSnapshot {
   answer: RuntimeModelSnapshot;
 }
 export type RuntimeModelInput = RuntimeModelSnapshot | RuntimeModelRolesSnapshot;
+
+export function modelEndpoint(provider: string): string | undefined {
+  return Object.hasOwn(PROVIDER_DESCRIPTORS, provider)
+    ? PROVIDER_DESCRIPTORS[provider as keyof typeof PROVIDER_DESCRIPTORS].endpoint()
+    : undefined;
+}
 
 function configuredOutputTokens(value: string | undefined): number | undefined {
   if (value === undefined || value.trim() === '') return undefined;
@@ -46,9 +55,9 @@ export async function resolveRuntimeModels(prisma: PrismaService): Promise<Runti
   };
   if (!(prisma as any).runtimeSetting || !(prisma as any).registeredModel)
     return {
-      router: { ...fallback, role: 'ROUTER' },
-      planner: { ...fallback, role: 'PLANNER' },
-      answer: { ...fallback, role: 'ANSWER' },
+      router: { ...fallback, role: LLM_ROLE.ROUTER },
+      planner: { ...fallback, role: LLM_ROLE.PLANNER },
+      answer: { ...fallback, role: LLM_ROLE.ANSWER },
     };
   const rows = await prisma.runtimeSetting.findMany({
     where: {
@@ -75,13 +84,18 @@ export async function resolveRuntimeModels(prisma: PrismaService): Promise<Runti
   const v = Object.fromEntries(rows.map((r) => [r.key, r.value]));
   const sharedProvider = v.AGENT_PROVIDER ?? config.modelProvider,
     sharedModel = v.AGENT_MODEL ?? config.model;
+  const modelLookups = new Map<string, Promise<any>>();
+  const credentialLookups = new Map<string, Promise<{ key?: string }>>();
   const make = async (role: LlmRole): Promise<RuntimeModelSnapshot> => {
     const configured = v[`${role}_PROVIDER`] !== undefined && v[`${role}_MODEL`] !== undefined;
     const provider = configured ? v[`${role}_PROVIDER`] : sharedProvider,
       model = configured ? v[`${role}_MODEL`] : sharedModel;
-    const registered = await prisma.registeredModel.findUnique({
+    const modelKey = `${provider}:${model}`;
+    const registeredLookup = modelLookups.get(modelKey) ?? prisma.registeredModel.findUnique({
       where: { provider_modelId: { provider, modelId: model } },
     });
+    modelLookups.set(modelKey, registeredLookup);
+    const registered = await registeredLookup;
     if (
       rows.length &&
       (!registered || !registered.enabled || !registered.available || !registered.compatible)
@@ -96,9 +110,11 @@ export async function resolveRuntimeModels(prisma: PrismaService): Promise<Runti
       maxOutputTokens > providerMaxOutputTokens
     )
       throw new Error('OUTPUT_TOKEN_LIMIT_EXCEEDS_MODEL_MAXIMUM');
-    const apiKey = ['google', 'openrouter', 'openai'].includes(provider)
-      ? (await effectiveCredential(prisma, provider as CloudProvider)).key
+    const credentialLookup = CLOUD_PROVIDERS.includes(provider as CloudProvider)
+      ? credentialLookups.get(provider) ?? effectiveCredential(prisma, provider as CloudProvider)
       : undefined;
+    if (credentialLookup) credentialLookups.set(provider, credentialLookup);
+    const apiKey = (await credentialLookup)?.key;
     return {
       provider,
       model,
@@ -107,7 +123,7 @@ export async function resolveRuntimeModels(prisma: PrismaService): Promise<Runti
       requestTimeoutMs: Number(v.AGENT_REQUEST_TIMEOUT_MS ?? config.agentTimeoutMs),
       maxOutputTokens,
       capabilities: registered?.capabilities as Record<string, unknown> | undefined,
-      ...(role === 'ANSWER'
+      ...(role === LLM_ROLE.ANSWER
         ? {
             maxContextChars: Number(v.ANSWER_MAX_CONTEXT_CHARS ?? config.answerMaxContextChars),
             maxStreamDurationMs: Number(v.ANSWER_STREAM_MAX_DURATION_MS ?? config.answerStreamMaxDurationMs),
@@ -121,12 +137,10 @@ export async function resolveRuntimeModels(prisma: PrismaService): Promise<Runti
 }
 
 export function modelForRole(runtime: RuntimeModelInput | undefined, role: LlmRole): RuntimeModelSnapshot {
-  if (runtime && 'planner' in runtime)
-    return role === 'ROUTER'
-      ? (runtime.router ?? runtime.planner)
-      : role === 'PLANNER'
-        ? runtime.planner
-        : runtime.answer;
+  if (runtime && 'planner' in runtime) {
+    const roleModel = { [LLM_ROLE.ROUTER]: runtime.router ?? runtime.planner, [LLM_ROLE.PLANNER]: runtime.planner, [LLM_ROLE.ANSWER]: runtime.answer };
+    return roleModel[role];
+  }
   return {
     ...(runtime ?? {
       provider: config.modelProvider,

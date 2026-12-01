@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
-import type { StructuredSelection } from '../agent/structured-selection.js';
+import type { StructuredSelection } from '../agent/conversation/structured-selection.js';
 import { config } from '../config.js';
 
 type CellFilter = {

@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, Inject, Post, Query, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, Get, Inject, Param, Patch, Post, Put, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { ApiAuthGuard } from '../auth/api-auth.guard.js';
 import { CurrentPrincipal } from '../auth/current-principal.decorator.js';
@@ -35,6 +35,32 @@ export class LlmAdminController {
   @ApiOperation({ summary: 'Register a compatible model identifier' })
   add(@Body() b: { provider: string; modelId: string }) {
     return this.service.addModel(b.provider, b.modelId);
+  }
+  @Get('privacy')
+  @InstallationOwnerOnly()
+  @ApiOperation({ summary: 'Read effective privacy policies and provider trust settings' })
+  privacy(@Query('tenantId') tenantId?: string) {
+    return this.service.privacyConfiguration(tenantId);
+  }
+  @Post('privacy/policies')
+  @InstallationOwnerOnly()
+  createPrivacyPolicy(@Body() body: Record<string, unknown>, @Query('tenantId') tenantId: string | undefined, @CurrentPrincipal() principal: AuthPrincipal) {
+    return this.service.createPrivacyPolicy(body as never, principal.userId, tenantId);
+  }
+  @Patch('privacy/policies/:id')
+  @InstallationOwnerOnly()
+  updatePrivacyPolicy(@Param('id') id: string, @Body() body: Record<string, unknown>, @Query('tenantId') tenantId: string | undefined, @CurrentPrincipal() principal: AuthPrincipal) {
+    return this.service.updatePrivacyPolicy(id, body, principal.userId, tenantId);
+  }
+  @Delete('privacy/policies/:id')
+  @InstallationOwnerOnly()
+  disablePrivacyPolicy(@Param('id') id: string, @Query('tenantId') tenantId: string | undefined, @CurrentPrincipal() principal: AuthPrincipal) {
+    return this.service.disablePrivacyPolicy(id, principal.userId, tenantId);
+  }
+  @Put('privacy/terms')
+  @InstallationOwnerOnly()
+  updatePrivacyTerms(@Body() body: { terms?: unknown }, @Query('tenantId') tenantId: string | undefined, @CurrentPrincipal() principal: AuthPrincipal) {
+    return this.service.updatePrivacyTerms(body?.terms, principal.userId, tenantId);
   }
   @Get('usage')
   @ApiOperation({

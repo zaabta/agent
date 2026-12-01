@@ -1,8 +1,10 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import type { PrismaService } from '../prisma/prisma.service.js';
+import { CLOUD_PROVIDERS, PROVIDER_DESCRIPTORS } from './provider-registry.js';
+import type { CloudProvider } from './llm-admin.types.js';
+export { CLOUD_PROVIDERS } from './provider-registry.js';
+export type { CloudProvider } from './llm-admin.types.js';
 
-export const CLOUD_PROVIDERS = ['google', 'openrouter', 'openai'] as const;
-export type CloudProvider = (typeof CLOUD_PROVIDERS)[number];
 export type EncryptedCredential = { ciphertext: string; iv: string; authTag: string };
 
 function encryptionKey() {
@@ -42,13 +44,8 @@ export function decryptCredential(value: EncryptedCredential) {
 }
 
 export function environmentCredential(provider: CloudProvider) {
-  return process.env[
-    provider === 'google'
-      ? 'GEMINI_API_KEY'
-      : provider === 'openrouter'
-        ? 'OPENROUTER_API_KEY'
-        : 'OPENAI_API_KEY'
-  ];
+  const key = PROVIDER_DESCRIPTORS[provider].credentialEnv;
+  return key ? process.env[key] : undefined;
 }
 
 export async function effectiveCredential(

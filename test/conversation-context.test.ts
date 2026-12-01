@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Prisma } from '@prisma/client';
-import { ConversationContextService } from '../src/agent/conversation-context.service.js';
+import { ConversationContextService } from '../src/agent/conversation/conversation-context.service.js';
 
 const principal = { userId: 'user-a', tenantId: 'tenant-a' } as any;
 const ref = (id: string, filename: string) => ({

@@ -3,7 +3,7 @@ import { UnrecoverableError, Worker, type Job } from 'bullmq';
 import { createHash } from 'node:crypto';
 import { config } from '../config.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { TypegraphService, type TypegraphIngestProgress } from '../typegraph/typegraph.service.js';
+import { TypegraphService, type TypegraphIngestProgress } from '../scripts/deploy-typegraph.js';
 import { parseDocument } from './parser.js';
 import { DocumentStorageService } from './document-storage.service.js';
 import type { ProcessDocumentJob } from './document-queue.service.js';

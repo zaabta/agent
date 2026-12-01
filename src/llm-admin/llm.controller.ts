@@ -18,6 +18,7 @@ import { CurrentPrincipal } from '../auth/current-principal.decorator.js';
 import { InstallationOwnerOnly } from '../auth/installation-owner.decorator.js';
 import type { AuthPrincipal } from '../auth/auth.types.js';
 import { LlmAdminService } from './llm-admin.service.js';
+import { LLM_ROLES } from './llm-admin.constants.js';
 
 class SaveProviderCredentialDto {
   @ApiProperty({
@@ -212,7 +213,7 @@ export class LlmController {
   }
   private validateRoleFilter(role?: string) {
     if (role === undefined) return undefined;
-    if (!['ROUTER', 'PLANNER', 'ANSWER'].includes(role)) throw new BadRequestException('INVALID_LLM_ROLE');
+    if (!(LLM_ROLES as readonly string[]).includes(role)) throw new BadRequestException('INVALID_LLM_ROLE');
     return role;
   }
 }

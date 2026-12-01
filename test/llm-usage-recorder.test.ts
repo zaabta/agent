@@ -8,7 +8,7 @@ import {
   resolveRuntimeModel,
   resolveRuntimeModels,
 } from '../src/llm-admin/runtime-model.js';
-import { langGraphModelOptions } from '../src/agent/model-factory.js';
+import { langGraphModelOptions } from '../src/agent/graph/model-factory.js';
 
 function setup() {
   const rows: any[] = [];

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BackendTools } from '../src/agent/backend-tools.js';
+import { BackendTools } from '../src/agent/tools/backend-tools.js';
 import { decryptCredential, encryptCredential } from '../src/llm-admin/provider-credentials.js';
 
 const principal = (userId: string, tenantId = 'tenant-a') => ({

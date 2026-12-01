@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { TypegraphService } from '../src/typegraph/typegraph.service.js';
+import { TypegraphService } from '../src/scripts/deploy-typegraph.js';
 
 test('TypeGraph citations preserve verified file locations and omit unavailable page numbers', () => {
   const service = Object.create(TypegraphService.prototype) as any;

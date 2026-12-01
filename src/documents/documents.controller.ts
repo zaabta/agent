@@ -7,6 +7,7 @@ import {
   HttpCode,
   Inject,
   Param,
+  Patch,
   Post,
   Query,
   Res,
@@ -36,11 +37,13 @@ import {
 } from '@nestjs/swagger';
 import { ApiAuthGuard } from '../auth/api-auth.guard.js';
 import { CurrentPrincipal } from '../auth/current-principal.decorator.js';
+import { InstallationOwnerOnly } from '../auth/installation-owner.decorator.js';
 import type { AuthPrincipal } from '../auth/auth.types.js';
 import { config } from '../config.js';
-import { DocumentsService } from './documents.service.js';
+import { DocumentsService } from '../../test/fixtures/quality-documents.js';
 import { DocumentStorageService } from './document-storage.service.js';
 import { SUPPORTED_EXTENSIONS } from './parser.js';
+import { PRIVACY_CLASSIFICATIONS, type PrivacyClassification } from '../privacy/privacy-policies.js';
 import {
   DOCUMENT_LIST_STATUSES,
   DOCUMENT_LIST_TYPES,
@@ -149,6 +152,33 @@ export class DocumentsController {
     response.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
     response.type(item.mimeType);
     return response.send(item.content);
+  }
+
+  @Get('admin/privacy-classifications')
+  @InstallationOwnerOnly()
+  @ApiOperation({ summary: 'List document privacy classifications for the installation owner' })
+  privacyClassifications(@Query('tenantId') tenantId?: string, @Query('page') page?: string, @Query('limit') limit?: string) {
+    const parsedPage = page === undefined ? 1 : Number(page);
+    const parsedLimit = limit === undefined ? 100 : Number(limit);
+    if (!Number.isInteger(parsedPage) || parsedPage < 1 || !Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 500)
+      throw new BadRequestException('INVALID_PAGINATION');
+    if (tenantId !== undefined && (!tenantId || tenantId.length > 120)) throw new BadRequestException('INVALID_TENANT_ID');
+    return this.documents.listPrivacyClassifications(tenantId, parsedPage, parsedLimit);
+  }
+
+  @Patch(':id/privacy-classification')
+  @InstallationOwnerOnly()
+  @ApiOperation({ summary: 'Update a document privacy classification without reindexing its content' })
+  updatePrivacyClassification(
+    @Param('id') id: string,
+    @Body() body: { classification?: unknown; tenantId?: unknown },
+    @CurrentPrincipal() principal: AuthPrincipal,
+  ) {
+    if (typeof body?.classification !== 'string' || !PRIVACY_CLASSIFICATIONS.includes(body.classification as PrivacyClassification))
+      throw new BadRequestException('INVALID_PRIVACY_CLASSIFICATION');
+    if (body.tenantId !== undefined && (typeof body.tenantId !== 'string' || !body.tenantId || body.tenantId.length > 120))
+      throw new BadRequestException('INVALID_TENANT_ID');
+    return this.documents.setPrivacyClassification(id, body.classification as PrivacyClassification, principal.userId, body.tenantId as string | undefined);
   }
   @Get(':id')
   @ApiOperation({ summary: 'Get one tenant document status and current processing state' })
