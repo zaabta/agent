@@ -1,4 +1,4 @@
-import type { DocumentSearchHit } from '../../scripts/deploy-typegraph.js';
+import type { DocumentSearchHit } from '../../typegraph/typegraph.service.js';
 
 export type ContextTurn = { role: 'user' | 'assistant'; content: string };
 export interface FollowUpContext {

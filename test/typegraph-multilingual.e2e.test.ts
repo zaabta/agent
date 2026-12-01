@@ -4,10 +4,10 @@ import { test } from 'node:test';
 import { Pool } from 'pg';
 import { NestFactory } from '@nestjs/core';
 import { typegraphInit } from '@typegraph-ai/sdk';
-import { TypegraphModule } from '../src/scripts/deploy-typegraph.js';
-import { TypegraphService } from '../src/scripts/deploy-typegraph.js';
+import { TypegraphModule } from '../src/typegraph/typegraph.module.js';
+import { TypegraphService } from '../src/typegraph/typegraph.service.js';
 import { EmbeddingsService } from '../src/typegraph/embeddings.service.js';
-import { typegraphConfig } from '../src/scripts/deploy-typegraph.js';
+import { typegraphConfig } from '../src/typegraph/typegraph.config.js';
 import { localOllamaReranker } from '../src/typegraph/local-reranker.js';
 import { config } from '../src/config.js';
 

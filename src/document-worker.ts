@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
-import { DocumentWorkerModule } from './document-worker.js';
+import { DocumentWorkerModule } from './documents/document-worker.module.js';
 import { config } from './config.js';
 
 if (!config.companyWorkspaceId) {

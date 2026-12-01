@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { DocumentsService } from './fixtures/quality-documents.js';
+import { DocumentsService } from '../src/documents/documents.service.js';
 
 test('duplicate upload restores only an absent authorized queued job with its stable identity', async () => {
   for (const scenario of [

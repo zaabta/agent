@@ -1,8 +1,8 @@
 import { Controller, Get, Module } from '@nestjs/common';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { PrismaModule } from './prisma/prisma.module.js';
-import { TypegraphModule } from './scripts/deploy-typegraph.js';
-import { DocumentsModule } from '../test/fixtures/quality-documents.js';
+import { TypegraphModule } from './typegraph/typegraph.module.js';
+import { DocumentsModule } from './documents/documents.module.js';
 import { AgentModule } from './agent/agent.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { LlmAdminModule } from './llm-admin/llm-admin.module.js';

@@ -3,8 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { PrismaClient } from '@prisma/client';
 import { NestFactory } from '@nestjs/core';
-import { TypegraphModule } from '../src/scripts/deploy-typegraph.js';
-import { TypegraphService } from '../src/scripts/deploy-typegraph.js';
+import { TypegraphModule } from '../src/typegraph/typegraph.module.js';
+import { TypegraphService } from '../src/typegraph/typegraph.service.js';
 
 const baseUrl = process.env.AGENT_E2E_URL;
 const enabled = process.env.RUN_AGENT_RETRIEVAL_E2E === 'true';

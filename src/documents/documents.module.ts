@@ -1,7 +1,7 @@
 import { Module } from '@nestjs/common';
-import { TypegraphModule } from '../scripts/deploy-typegraph.js';
-import { DocumentsController } from '../../test/fixtures/quality-documents.js';
-import { DocumentsService } from '../../test/fixtures/quality-documents.js';
+import { TypegraphModule } from '../typegraph/typegraph.module.js';
+import { DocumentsController } from './documents.controller.js';
+import { DocumentsService } from './documents.service.js';
 import { DocumentQueueModule } from './document-queue.module.js';
 import { DocumentStorageService } from './document-storage.service.js';
 import { JobsController } from './jobs.controller.js';

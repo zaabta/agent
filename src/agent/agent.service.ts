@@ -2,7 +2,7 @@ import { BackendTools } from './tools/backend-tools.js';
 import { structuredSelectionSchema, type StructuredSelection } from './conversation/structured-selection.js';
 import { Inject, Injectable, NotFoundException, OnModuleDestroy, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { TypegraphService } from '../scripts/deploy-typegraph.js';
+import { TypegraphService } from '../typegraph/typegraph.service.js';
 import { config } from '../config.js';
 import { StructuredDataService } from '../documents/structured-data.service.js';
 import type { AuthPrincipal } from '../auth/auth.types.js';

@@ -2,7 +2,7 @@ import 'dotenv/config';
 import { Pool } from 'pg';
 import { typegraphDeploy } from '@typegraph-ai/sdk';
 import { EmbeddingsService } from '../typegraph/embeddings.service.js';
-import { typegraphConfig } from './deploy-typegraph.js';
+import { typegraphConfig } from '../typegraph/typegraph.config.js';
 import { config } from '../config.js';
 
 async function main() {

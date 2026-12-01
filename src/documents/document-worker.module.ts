@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
 import { PrismaModule } from '../prisma/prisma.module.js';
-import { TypegraphModule } from '../scripts/deploy-typegraph.js';
+import { TypegraphModule } from '../typegraph/typegraph.module.js';
 import { DocumentStorageService } from './document-storage.service.js';
 import { DocumentProcessorService } from './document-processor.service.js';
 import { DocumentQueueModule } from './document-queue.module.js';

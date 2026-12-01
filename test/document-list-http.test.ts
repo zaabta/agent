@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Module, UnauthorizedException } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
-import { DocumentsController } from './fixtures/quality-documents.js';
-import { DocumentsService } from './fixtures/quality-documents.js';
+import { DocumentsController } from '../src/documents/documents.controller.js';
+import { DocumentsService } from '../src/documents/documents.service.js';
 import { DocumentStorageService } from '../src/documents/document-storage.service.js';
 import { AuthService } from '../src/auth/auth.service.js';
 

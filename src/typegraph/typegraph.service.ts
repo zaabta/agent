@@ -11,7 +11,7 @@ import type { IndexProgressEvent } from '@typegraph-ai/sdk';
 import { Pool } from 'pg';
 import { config } from '../config.js';
 import { EmbeddingsService } from './embeddings.service.js';
-import { typegraphConfig } from '../scripts/deploy-typegraph.js';
+import { typegraphConfig } from './typegraph.config.js';
 import { ollamaTypegraphLlm } from './ollama-llm.provider.js';
 import { localOllamaReranker, setLocalRerankerUsagePersistence } from './local-reranker.js';
 import type { SmartChunk } from '../documents/smart-chunker.js';

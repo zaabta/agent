@@ -40,7 +40,7 @@ import { CurrentPrincipal } from '../auth/current-principal.decorator.js';
 import { InstallationOwnerOnly } from '../auth/installation-owner.decorator.js';
 import type { AuthPrincipal } from '../auth/auth.types.js';
 import { config } from '../config.js';
-import { DocumentsService } from '../../test/fixtures/quality-documents.js';
+import { DocumentsService } from './documents.service.js';
 import { DocumentStorageService } from './document-storage.service.js';
 import { SUPPORTED_EXTENSIONS } from './parser.js';
 import { PRIVACY_CLASSIFICATIONS, type PrivacyClassification } from '../privacy/privacy-policies.js';

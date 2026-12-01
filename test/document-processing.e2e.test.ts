@@ -7,8 +7,8 @@ import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
 import { PrismaClient } from '@prisma/client';
 import { NestFactory } from '@nestjs/core';
-import { TypegraphModule } from '../src/scripts/deploy-typegraph.js';
-import { TypegraphService } from '../src/scripts/deploy-typegraph.js';
+import { TypegraphModule } from '../src/typegraph/typegraph.module.js';
+import { TypegraphService } from '../src/typegraph/typegraph.service.js';
 import { StructuredDataService } from '../src/documents/structured-data.service.js';
 import { config } from '../src/config.js';
 

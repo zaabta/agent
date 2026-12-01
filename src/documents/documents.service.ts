@@ -5,7 +5,7 @@ import { extname } from 'node:path';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { config } from '../config.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { TypegraphService } from '../scripts/deploy-typegraph.js';
+import { TypegraphService } from '../typegraph/typegraph.service.js';
 import { DocumentQueueService } from './document-queue.service.js';
 import { DocumentStorageService } from './document-storage.service.js';
 import { isDrawing, matchesDrawingImage } from './drawing-vision.js';

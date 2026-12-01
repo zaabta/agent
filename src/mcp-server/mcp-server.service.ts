@@ -6,7 +6,7 @@ import { McpServer, OAuthError, OAuthErrorCode, createMcpHandler, type AuthInfo,
 import { hostHeaderValidation, originValidation, requireBearerAuth } from '@modelcontextprotocol/express';
 import { toNodeHandler } from '@modelcontextprotocol/node';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { TypegraphService } from '../scripts/deploy-typegraph.js';
+import { TypegraphService } from '../typegraph/typegraph.service.js';
 import { StructuredDataService } from '../documents/structured-data.service.js';
 import { BackendTools } from '../agent/tools/backend-tools.js';
 import { createAgentToolRegistry } from '../agent/tools/tool-registry.js';
