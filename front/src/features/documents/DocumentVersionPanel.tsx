@@ -14,10 +14,12 @@ import {
   type DocumentVersion,
   type SitePilotDocument,
 } from "../../lib/api/client";
+import { privacyLocale } from "../privacy/privacy.i18n";
+import { documentText } from "./documents.i18n";
 
 const fileAccept = ".md,.txt,.docx,.pdf,.xlsx,.xls,.csv";
 const activeJobs = ["queued", "processing", "reindexing"];
-const readyVersions = ["ready", "failed", "cancelled"];
+const retryableVersions = ["ready", "failed", "cancelled"];
 
 function errorText(error: unknown) {
   return error instanceof ApiError
@@ -41,7 +43,8 @@ export function DocumentVersionPanel({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [selectedVersionId, setSelectedVersionId] = useState("");
-  const [trackedJobId, setTrackedJobId] = useState("");
+  const [trackedJobId, setTrackedJobId] = useState(document.jobId ?? "");
+  const t = documentText[privacyLocale()];
   const [transfer, setTransfer] = useState<number | null>(null);
   const documentQuery = useQuery({
     queryKey: ["document", document.id],
@@ -100,6 +103,7 @@ export function DocumentVersionPanel({
     setBusy(true);
     setError("");
     setNotice("");
+    setTrackedJobId("");
     setTransfer(0);
     try {
       const accepted = await api.uploadDocumentVersion(
@@ -135,6 +139,7 @@ export function DocumentVersionPanel({
     setBusy(true);
     setError("");
     setNotice("");
+    setTrackedJobId("");
     try {
       const result =
         action === "restore"
@@ -142,10 +147,9 @@ export function DocumentVersionPanel({
           : action === "reindex"
             ? await api.reindexDocumentVersion(document.id, version.id)
             : await api.cancelDocumentVersionJob(document.id, version.id);
-      if (result.jobId || version.jobId)
-        setTrackedJobId(result.jobId ?? version.jobId ?? "");
+      setTrackedJobId(result.jobId ?? "");
       await finishMutation(
-        `${action === "restore" ? "Restore" : action === "reindex" ? "Reindex" : "Cancellation"} · ${result.status}`,
+        `${action === "restore" ? t.restore : action === "reindex" ? (version.status === "failed" || version.status === "cancelled" ? t.retry : t.reindex) : t.cancel} · ${result.status}`,
       );
     } catch (cause) {
       setError(errorText(cause));
@@ -155,6 +159,7 @@ export function DocumentVersionPanel({
   }
 
   const versions = versionsQuery.data?.versions ?? [];
+  const removalPending = document.status === "removing" || documentQuery.data?.status === "removing";
   return (
     <section
       className="document-version-panel"
@@ -223,34 +228,35 @@ export function DocumentVersionPanel({
                 </span>
               ) : (
                 <div className="version-actions">
-                  {readyVersions.includes(version.status) && (
+                  {version.activeIndexGeneration != null && version.indexedChunkCount > 0 && (
                     <button
                       type="button"
                       className="version-action"
-                      disabled={busy}
+                      disabled={busy || removalPending}
                       onClick={() => void runAction("restore", version)}
                     >
-                      <RotateCcw size={12} /> Restore
+                      <RotateCcw size={12} /> {t.restore}
                     </button>
                   )}
-                  {readyVersions.includes(version.status) && (
+                  {retryableVersions.includes(version.status) && version.contentAvailable !== false && (
                     <button
                       type="button"
                       className="version-action"
-                      disabled={busy}
+                      disabled={busy || removalPending}
                       onClick={() => void runAction("reindex", version)}
                     >
-                      <FileClock size={12} /> Reindex
+                      <FileClock size={12} />
+                      {version.status === "failed" || version.status === "cancelled" ? t.retry : t.reindex}
                     </button>
                   )}
                   {activeJobs.includes(version.status) && (
                     <button
                       type="button"
                       className="version-action danger"
-                      disabled={busy}
+                      disabled={busy || removalPending}
                       onClick={() => void runAction("cancel", version)}
                     >
-                      <X size={12} /> Cancel
+                      <X size={12} /> {t.cancel}
                     </button>
                   )}
                 </div>
@@ -334,7 +340,7 @@ export function DocumentVersionPanel({
         <button
           type="button"
           className="button primary"
-          disabled={!file || busy}
+          disabled={!file || busy || removalPending}
           onClick={() => void uploadVersion()}
         >
           {busy ? (

@@ -2,7 +2,7 @@
 import test from 'node:test';
 import { DocumentStorageService } from '../src/documents/document-storage.service.js';
 
-test('legacy local document objects remain readable and removable', async () => {
+test('legacy local objects remain readable and temporary local cleanup is supported', async () => {
   const storage = new DocumentStorageService();
   const key = storage.newStorageKey('.txt');
   const original = Buffer.from('existing local document');
@@ -11,7 +11,7 @@ test('legacy local document objects remain readable and removable', async () => 
     const loaded = await storage.downloadFile('LOCAL', key);
     assert.deepEqual(loaded.content, original);
   } finally {
-    await storage.remove('LOCAL', key);
+    await storage.cleanupTemporaryUpload(key);
   }
 });
 

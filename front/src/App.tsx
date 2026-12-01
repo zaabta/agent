@@ -88,6 +88,7 @@ import { DocumentUpload } from "./features/documents/DocumentUpload";
 import { BrandLogo } from "./components/BrandLogo";
 import { DocumentVersionPanel } from "./features/documents/DocumentVersionPanel";
 import { DocumentFormatIcon } from "./features/documents/DocumentFormatIcon";
+import { documentText } from "./features/documents/documents.i18n";
 import { AgentCitations } from "./features/agent/AgentCitations";
 import { AgentAnswer, readableAgentText } from "./features/agent/AgentAnswer";
 import { UserManagement } from "./features/users/UserManagement";
@@ -2754,9 +2755,10 @@ function DocumentLibrary() {
     }
   }
   async function removeDocument(document: SitePilotDocument) {
+    const t = documentText[privacyLocale()];
     if (
       !window.confirm(
-        `Delete ${document.fileName} and remove its indexed content from this workspace?`,
+        t.removeConfirm(document.fileName),
       )
     )
       return;
@@ -2765,7 +2767,7 @@ function DocumentLibrary() {
     setActionNotice("");
     try {
       const result = await api.removeDocument(document.id);
-      if (result.status === "deleted") {
+      if (result.status === "removed") {
         setAdditional((current) =>
           current.filter((item) => item.id !== document.id),
         );
@@ -2774,14 +2776,13 @@ function DocumentLibrary() {
           (current) =>
             (current ?? []).filter((item) => item.id !== document.id),
         );
-        setActionNotice(`${document.fileName} deleted.`);
+        setActionNotice(t.removed(document.fileName));
       } else
-        setActionNotice(
-          `${document.fileName} is cancelling. It will be removed when the active worker stops.`,
-        );
+        setActionNotice(t.removalPending(document.fileName));
       await queryClient.invalidateQueries({ queryKey: ["documents"] });
     } catch (error) {
       setActionError(errorMessage(error));
+      await queryClient.invalidateQueries({ queryKey: ["documents"] });
     } finally {
       setRemovingDocumentId("");
     }
@@ -2929,7 +2930,9 @@ function DocumentLibrary() {
               <div className="library-list">
                 {documents.map((doc) => {
                   const status =
-                    doc.status === "ready" || doc.status === "completed"
+                    doc.status === "removing"
+                      ? documentText[privacyLocale()].removing
+                      : doc.status === "ready" || doc.status === "completed"
                       ? "Indexed"
                       : doc.status === "failed"
                         ? "Failed"
@@ -3000,7 +3003,7 @@ function DocumentLibrary() {
                           <button
                             type="button"
                             className="version-action danger"
-                            disabled={removingDocumentId === doc.id}
+                            disabled={removingDocumentId === doc.id || doc.status === "removing"}
                             onClick={() => void removeDocument(doc)}
                           >
                             {removingDocumentId === doc.id ? (
@@ -3008,7 +3011,7 @@ function DocumentLibrary() {
                             ) : (
                               <X size={13} />
                             )}{" "}
-                            Delete
+                            {doc.status === "removing" ? documentText[privacyLocale()].removing : documentText[privacyLocale()].remove}
                           </button>
                         </div>
                       </div>

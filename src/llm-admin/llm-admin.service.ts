@@ -24,6 +24,7 @@ import {
   loadPrivacyPolicyConfig,
   parsePrivacyPolicyConfig,
   resolveProviderTrust,
+  requireTrustedProviderEndpoint,
   PRIVACY_ACTIONS,
   PRIVACY_CLASSIFICATIONS,
   type PrivacyPolicyConfig,
@@ -78,7 +79,9 @@ export class LlmAdminService implements OnModuleInit {
       });
     if (defaults.AGENT_PROVIDER === 'ollama') {
       try {
+        requireTrustedProviderEndpoint('ollama', config.ollamaUrl);
         const tags = await fetch(`${config.ollamaUrl.replace(/\/+$/, '')}/api/tags`, {
+          redirect: 'error',
           signal: AbortSignal.timeout(5000),
         });
         const installed =
@@ -87,6 +90,7 @@ export class LlmAdminService implements OnModuleInit {
         if (installed) {
           const show = await fetch(`${config.ollamaUrl.replace(/\/+$/, '')}/api/show`, {
             method: 'POST',
+            redirect: 'error',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ model: defaults.AGENT_MODEL }),
             signal: AbortSignal.timeout(5000),
@@ -439,7 +443,9 @@ export class LlmAdminService implements OnModuleInit {
     }> = [];
     let ollamaReachable = false;
     try {
+      requireTrustedProviderEndpoint('ollama', config.ollamaUrl);
       const r = await fetch(`${config.ollamaUrl.replace(/\/+$/, '')}/api/tags`, {
+        redirect: 'error',
         signal: AbortSignal.timeout(8000),
       });
       if (r.ok) {
@@ -449,6 +455,7 @@ export class LlmAdminService implements OnModuleInit {
           try {
             const show = await fetch(`${config.ollamaUrl.replace(/\/+$/, '')}/api/show`, {
               method: 'POST',
+              redirect: 'error',
               headers: { 'content-type': 'application/json' },
               body: JSON.stringify({ model: m.name }),
               signal: AbortSignal.timeout(8000),
@@ -707,8 +714,8 @@ export class LlmAdminService implements OnModuleInit {
       const apiKey = descriptor.category === 'cloud'
         ? (await effectiveCredential(this.prisma, model.provider as CloudProvider)).key
         : undefined;
-      const result: Awaited<ReturnType<ProviderDescriptor['probeModel']>> =
-        await descriptor.probeModel(model.modelId, apiKey);
+      if (descriptor.category === 'local') requireTrustedProviderEndpoint(model.provider, descriptor.endpoint()!);
+      const result: Awaited<ReturnType<ProviderDescriptor['probeModel']>> = await descriptor.probeModel(model.modelId, apiKey);
       available = result.available;
       compatible = result.compatible ?? compatible;
       detail = result.detail;

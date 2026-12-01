@@ -2,6 +2,7 @@ import type { PrismaService } from '../prisma/prisma.service.js';
 import { isIP } from 'node:net';
 import { scan } from 'flare-redact';
 import { PROVIDER_DESCRIPTORS } from '../llm-admin/provider-registry.js';
+import { config } from '../config.js';
 import {
   PRIVACY_ACTION,
   PRIVACY_ACTION_PRECEDENCE,
@@ -76,6 +77,18 @@ const mandatoryAction: Record<PrivacyProviderTrust, Partial<Record<PrivacyClassi
   },
 };
 
+export function normalizeProviderEndpoint(value: string): string | undefined {
+  try {
+    const url = new URL(value);
+    if (!['http:', 'https:'].includes(url.protocol) || !url.hostname || url.username || url.password || url.search || url.hash)
+      return undefined;
+    url.pathname = url.pathname.replace(/\/+$/, '').replace(/\/v1$/i, '');
+    return url.origin.toLowerCase() + url.pathname;
+  } catch {
+    return undefined;
+  }
+}
+
 export function resolveProviderTrust(provider: string, effectiveEndpoint?: string): PrivacyProviderTrust {
   const descriptor = Object.hasOwn(PROVIDER_DESCRIPTORS, provider)
     ? PROVIDER_DESCRIPTORS[provider as keyof typeof PROVIDER_DESCRIPTORS]
@@ -84,18 +97,39 @@ export function resolveProviderTrust(provider: string, effectiveEndpoint?: strin
   try {
     const endpoint = new URL(effectiveEndpoint);
     const hostname = endpoint.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    const normalizedEndpoint = normalizeProviderEndpoint(effectiveEndpoint);
+    if (!normalizedEndpoint) return PRIVACY_PROVIDER_TRUST_CATEGORY.EXTERNAL;
     const addressFamily = isIP(hostname);
-    const loopback = hostname === 'localhost' || hostname.endsWith('.localhost') ||
+    const loopback =
+      hostname === 'localhost' ||
+      hostname.endsWith('.localhost') ||
       (addressFamily === 4 && hostname.split('.').map(Number)[0] === 127) ||
       (addressFamily === 6 && hostname === '::1');
-    const valid = ['http:', 'https:'].includes(endpoint.protocol) && Boolean(hostname) &&
-      !endpoint.username && !endpoint.password && !endpoint.search && !endpoint.hash;
-    return valid && loopback
+    const internalHost = (() => {
+      if (loopback) return true;
+      if (addressFamily === 4) {
+        const octets = hostname.split('.').map(Number);
+        return octets[0] === 10 ||
+          (octets[0] === 192 && octets[1] === 168) ||
+          (octets[0] === 172 && octets[1]! >= 16 && octets[1]! <= 31) ||
+          (octets[0] === 169 && octets[1] === 254) ||
+          (octets[0] === 100 && octets[1]! >= 64 && octets[1]! <= 127);
+      }
+      if (addressFamily === 6) return /^(?:fc|fd|fe[89ab])/i.test(hostname);
+      return !hostname.includes('.') || /\.(?:local|internal|svc|cluster\.local)$/i.test(hostname);
+    })();
+    const approved = config.approvedLocalModelEndpoints.some((value) => normalizeProviderEndpoint(value) === normalizedEndpoint);
+    return internalHost && approved
       ? PRIVACY_PROVIDER_TRUST_CATEGORY.LOCAL
       : PRIVACY_PROVIDER_TRUST_CATEGORY.EXTERNAL;
   } catch {
     return PRIVACY_PROVIDER_TRUST_CATEGORY.EXTERNAL;
   }
+}
+
+export function requireTrustedProviderEndpoint(provider: string, endpoint: string): void {
+  if (resolveProviderTrust(provider, endpoint) !== PRIVACY_PROVIDER_TRUST_CATEGORY.LOCAL)
+    throw new Error('PROVIDER_ENDPOINT_NOT_APPROVED');
 }
 
 export function resolvePrivacyDecision(

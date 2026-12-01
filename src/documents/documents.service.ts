@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, NotFoundException, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger, NotFoundException, OnModuleInit } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { createHash, randomUUID } from 'node:crypto';
 import { extname } from 'node:path';
@@ -13,6 +13,7 @@ import { SUPPORTED_EXTENSIONS } from './parser.js';
 import type { DocumentListQuery } from './document-list-query.js';
 import { safeDisplayName } from './display-name.js';
 import { PRIVACY_CLASSIFICATIONS, type PrivacyClassification } from '../privacy/privacy-policies.js';
+import { cleanupPendingDocumentRemoval } from './document-lifecycle-cleanup.js';
 
 const MIME_BY_EXTENSION: Record<string, string[]> = {
   '.png': ['image/png', 'application/octet-stream'],
@@ -54,6 +55,7 @@ function validateSignature(extension: string, data: Buffer) {
 
 @Injectable()
 export class DocumentsService implements OnModuleInit {
+  private readonly logger = new Logger(DocumentsService.name);
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(TypegraphService) private readonly typegraph: TypegraphService,
@@ -71,23 +73,56 @@ export class DocumentsService implements OnModuleInit {
       if (details && Date.now() - details.mtimeMs > 24 * 60 * 60 * 1000)
         stale.push({ key: entry.name, modifiedAt: details.mtimeMs });
     }
-    if (!stale.length) return;
-    const [referenced, versionFiles] = await Promise.all([
-      this.prisma.appDocument.findMany({
-        where: { storageKey: { in: stale.map((file) => file.key) } },
-        select: { storageKey: true },
-      }),
-      this.prisma.appDocumentVersion.findMany({
-        where: { storageKey: { in: stale.map((file) => file.key) } },
-        select: { storageKey: true },
-      }),
-    ]);
-    const live = new Set(
-      [...referenced, ...versionFiles].flatMap((item) => (item.storageKey ? [item.storageKey] : [])),
-    );
-    await Promise.all(
-      stale.filter((file) => !live.has(file.key)).map((file) => this.storage.cleanup(file.key)),
-    );
+    if (stale.length) {
+      const [referenced, versionFiles] = await Promise.all([
+        this.prisma.appDocument.findMany({
+          where: { storageKey: { in: stale.map((file) => file.key) } },
+          select: { storageKey: true },
+        }),
+        this.prisma.appDocumentVersion.findMany({
+          where: { storageKey: { in: stale.map((file) => file.key) } },
+          select: { storageKey: true },
+        }),
+      ]);
+      const live = new Set(
+        [...referenced, ...versionFiles].flatMap((item) => (item.storageKey ? [item.storageKey] : [])),
+      );
+      await Promise.all(
+        stale.filter((file) => !live.has(file.key)).map((file) => this.storage.cleanupTemporaryUpload(file.key)),
+      );
+    }
+    await this.cleanupPendingRemovals();
+  }
+
+  private async cleanupPendingRemovals() {
+    const pending = await this.prisma.appDocument.findMany({
+      where: { deleteRequested: true },
+      select: { id: true, tenantId: true, jobId: true },
+    });
+    for (const document of pending) {
+      const versions = await this.prisma.appDocumentVersion.findMany({
+        where: { documentId: document.id, tenantId: document.tenantId, status: { in: ['queued', 'processing', 'reindexing'] } },
+        select: { jobId: true },
+      });
+      let active = false;
+      for (const jobId of [document.jobId, ...versions.map((version) => version.jobId)].filter((id): id is string => Boolean(id))) {
+        try {
+          const job = await this.queue.queue.getJob(jobId);
+          const state = await job?.getState();
+          if (state === 'active') active = true;
+          else if (job && ['waiting', 'delayed', 'waiting-children'].includes(state || '')) await job.remove();
+        } catch (error) {
+          active = true;
+          this.logger.warn(`Could not inspect removal job ${jobId} for ${document.id}: ${String(error)}`);
+        }
+      }
+      if (active) continue;
+      try {
+        await cleanupPendingDocumentRemoval(this.prisma, this.typegraph, this.storage, document.id, document.tenantId);
+      } catch (error) {
+        this.logger.warn(`Document removal remains pending for ${document.id}: ${String(error)}`);
+      }
+    }
   }
   private safeDocument<
     T extends {
@@ -100,11 +135,14 @@ export class DocumentsService implements OnModuleInit {
       status?: string;
       stage?: string | null;
       activeVersionId?: string | null;
+      deleteRequested?: boolean;
       privacyClassification?: string;
     },
   >(document: T) {
     const statusPresentation =
-      document.status === 'ready'
+      document.deleteRequested
+        ? { label: 'Removing', detail: 'Removing this registration and its search index from ICN AI.', tone: 'info' as const }
+        : document.status === 'ready'
         ? {
             label: document.activeVersionId ? 'Indexed' : 'Ready',
             detail: document.activeVersionId ? 'Available in document search.' : 'Processing completed.',
@@ -191,6 +229,7 @@ export class DocumentsService implements OnModuleInit {
             storageProvider: true,
             storageStatus: true,
             activeVersionId: true,
+            deleteRequested: true,
             versions: { where: { storageKey: { not: null } }, select: { id: true }, take: 1 },
             createdAt: true,
             updatedAt: true,
@@ -236,6 +275,7 @@ export class DocumentsService implements OnModuleInit {
         storageProvider: true,
         storageStatus: true,
         activeVersionId: true,
+        deleteRequested: true,
         versions: { where: { storageKey: { not: null } }, select: { id: true }, take: 1 },
         createdAt: true,
         updatedAt: true,
@@ -371,7 +411,7 @@ export class DocumentsService implements OnModuleInit {
         tenantId,
         userId,
         storageKey: version.storageKey,
-        storageProvider: version.storageProvider === 'DTOS' ? 'DTOS' : 'LOCAL',
+        storageProvider: this.storage.provider(version.storageProvider),
         filename: version.filename,
         checksum: version.checksum,
         fileSize: Number(version.fileSize),
@@ -396,15 +436,15 @@ export class DocumentsService implements OnModuleInit {
     const filename = safeDisplayName(file.originalName);
     const extension = extname(filename).toLowerCase();
     if (!SUPPORTED_EXTENSIONS.includes(extension as (typeof SUPPORTED_EXTENSIONS)[number])) {
-      await this.storage.cleanup(file.filename);
+      await this.storage.cleanupTemporaryUpload(file.filename);
       throw new BadRequestException('UNSUPPORTED_FILE_TYPE');
     }
     if (!(MIME_BY_EXTENSION[extension] || []).includes(file.mimetype.toLowerCase())) {
-      await this.storage.cleanup(file.filename);
+      await this.storage.cleanupTemporaryUpload(file.filename);
       throw new BadRequestException('MIME_TYPE_MISMATCH');
     }
     if (file.size <= 0 || file.size > config.maxBytes) {
-      await this.storage.cleanup(file.filename);
+      await this.storage.cleanupTemporaryUpload(file.filename);
       throw new BadRequestException(file.size > config.maxBytes ? 'FILE_TOO_LARGE' : 'EMPTY_FILE');
     }
     let stored: Buffer;
@@ -412,7 +452,7 @@ export class DocumentsService implements OnModuleInit {
       stored = await readFile(file.path);
       validateSignature(extension, stored);
     } catch (error) {
-      await this.storage.cleanup(file.filename).catch(() => undefined);
+      await this.storage.cleanupTemporaryUpload(file.filename).catch(() => undefined);
       throw error;
     }
     const checksum = createHash('sha256').update(stored).digest('hex');
@@ -420,8 +460,12 @@ export class DocumentsService implements OnModuleInit {
       ? await this.prisma.appDocument.findFirst({ where: { id: existingDocumentId, tenantId } })
       : null;
     if (existingDocumentId && !parent) {
-      await this.storage.cleanup(file.filename);
+      await this.storage.cleanupTemporaryUpload(file.filename);
       throw new NotFoundException('DOCUMENT_NOT_FOUND');
+    }
+    if (parent?.deleteRequested) {
+      await this.storage.cleanupTemporaryUpload(file.filename);
+      throw new BadRequestException('DOCUMENT_REMOVAL_PENDING');
     }
     const duplicateVersion = existingDocumentId
       ? await this.prisma.appDocumentVersion.findFirst({
@@ -429,9 +473,13 @@ export class DocumentsService implements OnModuleInit {
         })
       : null;
     if (duplicateVersion) {
-      await this.storage.cleanup(file.filename);
+      await this.storage.cleanupTemporaryUpload(file.filename);
       if (isDrawing(duplicateVersion.filename) !== isDrawing(filename))
         throw new BadRequestException('DUPLICATE_DRAWING_MODE_MISMATCH');
+      if (['failed', 'cancelled'].includes(duplicateVersion.status)) {
+        const retry = await this.reindexVersion(existingDocumentId!, duplicateVersion.id, tenantId, userId);
+        return { document: await this.get(existingDocumentId!, tenantId), duplicate: true, version: { ...this.safeVersion(duplicateVersion), ...retry } };
+      }
       await this.recoverQueuedUpload(existingDocumentId!, tenantId, userId, duplicateVersion.id);
       return {
         document: await this.get(existingDocumentId!, tenantId),
@@ -443,9 +491,18 @@ export class DocumentsService implements OnModuleInit {
       ? null
       : await this.prisma.appDocument.findFirst({ where: { tenantId, checksum } });
     if (existing) {
-      await this.storage.cleanup(file.filename);
+      await this.storage.cleanupTemporaryUpload(file.filename);
+      if (existing.deleteRequested)
+        return { document: await this.get(existing.id, tenantId), duplicate: true };
       if (isDrawing(existing.filename) !== isDrawing(filename))
         throw new BadRequestException('DUPLICATE_DRAWING_MODE_MISMATCH');
+      const failedVersion = await this.prisma.appDocumentVersion.findFirst({
+        where: { documentId: existing.id, checksum, status: { in: ['failed', 'cancelled'] } },
+      });
+      if (failedVersion) {
+        const retry = await this.reindexVersion(existing.id, failedVersion.id, tenantId, userId);
+        return { document: await this.get(existing.id, tenantId), duplicate: true, version: { ...this.safeVersion(failedVersion), ...retry } };
+      }
       await this.recoverQueuedUpload(existing.id, tenantId, userId);
       return { document: await this.get(existing.id, tenantId), duplicate: true };
     }
@@ -454,9 +511,19 @@ export class DocumentsService implements OnModuleInit {
         where: { tenantId, checksum },
       });
       if (existingVersion) {
-        await this.storage.cleanup(file.filename);
+        await this.storage.cleanupTemporaryUpload(file.filename);
         if (isDrawing(existingVersion.filename) !== isDrawing(filename))
           throw new BadRequestException('DUPLICATE_DRAWING_MODE_MISMATCH');
+        const indexedDocument = await this.prisma.appDocument.findFirst({
+          where: { id: existingVersion.documentId, tenantId },
+          select: { deleteRequested: true },
+        });
+        if (indexedDocument?.deleteRequested)
+          return { document: await this.get(existingVersion.documentId, tenantId), duplicate: true, version: this.safeVersion(existingVersion) };
+        if (['failed', 'cancelled'].includes(existingVersion.status)) {
+          const retry = await this.reindexVersion(existingVersion.documentId, existingVersion.id, tenantId, userId);
+          return { document: await this.get(existingVersion.documentId, tenantId), duplicate: true, version: { ...this.safeVersion(existingVersion), ...retry } };
+        }
         await this.recoverQueuedUpload(existingVersion.documentId, tenantId, userId, existingVersion.id);
         return {
           document: await this.get(existingVersion.documentId, tenantId),
@@ -467,7 +534,7 @@ export class DocumentsService implements OnModuleInit {
     }
     const tenantDocumentCount = await this.prisma.appDocument.count({ where: { tenantId } });
     if (tenantDocumentCount >= config.maxTenantDocuments) {
-      await this.storage.cleanup(file.filename);
+      await this.storage.cleanupTemporaryUpload(file.filename);
       throw new BadRequestException('TENANT_DOCUMENT_QUOTA_EXCEEDED');
     }
     const validationFinishedAt = new Date();
@@ -488,7 +555,7 @@ export class DocumentsService implements OnModuleInit {
     try {
       storedObject = await this.storage.uploadFile(file.path, filename, file.mimetype, tenantId, userId);
     } catch (error) {
-      await this.storage.cleanup(file.filename).catch(() => undefined);
+      await this.storage.cleanupTemporaryUpload(file.filename).catch(() => undefined);
       await this.storageAudit(tenantId, userId, 'DOCUMENT_STORAGE_UPLOAD_FAILED', { fileSize: file.size });
       throw error;
     }
@@ -614,7 +681,7 @@ export class DocumentsService implements OnModuleInit {
         },
         jobId,
       );
-      await this.storage.cleanup(file.filename).catch(() => undefined);
+      await this.storage.cleanupTemporaryUpload(file.filename).catch(() => undefined);
       await this.storageAudit(tenantId, userId, `${storedObject.storageProvider}_DOCUMENT_UPLOADED`, {
         documentId, fileSize: file.size, mimeType: file.mimetype, checksum,
       });
@@ -632,8 +699,9 @@ export class DocumentsService implements OnModuleInit {
           ? null
           : await this.prisma.appDocument.findFirst({ where: { tenantId, checksum } });
         if (racedDuplicate) {
-          await this.storage.cleanup(file.filename).catch(() => undefined);
-          await this.storage.remove(storedObject.storageProvider, storedObject.id).catch(() => undefined);
+          await this.storage.cleanupTemporaryUpload(file.filename).catch(() => undefined);
+          await this.storage.cleanupResource(this.prisma, storedObject.storageProvider, storedObject.id, 'UNREFERENCED_DOCUMENT_FILE').catch(() => undefined);
+          await this.recoverQueuedUpload(racedDuplicate.id, tenantId, userId);
           return { document: await this.get(racedDuplicate.id, tenantId), duplicate: true };
         }
         if (existingDocumentId) {
@@ -641,20 +709,21 @@ export class DocumentsService implements OnModuleInit {
             where: { documentId: existingDocumentId, checksum },
           });
           if (racedVersion) {
-            await this.storage.cleanup(file.filename).catch(() => undefined);
-            await this.storage.remove(storedObject.storageProvider, storedObject.id).catch(() => undefined);
+            await this.storage.cleanupTemporaryUpload(file.filename).catch(() => undefined);
+            await this.storage.cleanupResource(this.prisma, storedObject.storageProvider, storedObject.id, 'UNREFERENCED_DOCUMENT_FILE').catch(() => undefined);
+            await this.recoverQueuedUpload(existingDocumentId, tenantId, userId, racedVersion.id);
             return {
               document: await this.get(existingDocumentId, tenantId),
               duplicate: true,
               version: this.safeVersion(racedVersion),
             };
           }
-          await this.storage.remove(storedObject.storageProvider, storedObject.id).catch(() => undefined);
+          await this.storage.cleanupResource(this.prisma, storedObject.storageProvider, storedObject.id, 'UNREFERENCED_DOCUMENT_FILE').catch(() => undefined);
           return this.upload(file, tenantId, userId, existingDocumentId, replacementReason);
         }
       }
-      await this.storage.cleanup(file.filename).catch(() => undefined);
-      await this.storage.remove(storedObject.storageProvider, storedObject.id).catch(() => undefined);
+      await this.storage.cleanupTemporaryUpload(file.filename).catch(() => undefined);
+      await this.storage.cleanupResource(this.prisma, storedObject.storageProvider, storedObject.id, 'UNREFERENCED_DOCUMENT_FILE').catch(() => undefined);
       throw error;
     }
     return {
@@ -678,6 +747,7 @@ export class DocumentsService implements OnModuleInit {
       ...publicVersion,
       filename: safeDisplayName(version.filename),
       fileSize: Number(version.fileSize),
+      contentAvailable: Boolean(version.storageKey),
     };
   }
 
@@ -778,42 +848,71 @@ export class DocumentsService implements OnModuleInit {
     });
     if (!version) throw new NotFoundException('DOCUMENT_VERSION_NOT_FOUND');
     if (!version.storageKey) throw new BadRequestException('VERSION_CONTENT_UNAVAILABLE');
+    try {
+      const source = await this.storage.metadata(version.storageProvider, version.storageKey);
+      if (!source) throw new BadRequestException('VERSION_CONTENT_UNAVAILABLE');
+    } catch {
+      throw new BadRequestException('VERSION_CONTENT_UNAVAILABLE');
+    }
+    const documentBeforeAttempt = await this.prisma.appDocument.findFirst({
+      where: { id: documentId, tenantId, deleteRequested: false, status: { in: ['ready', 'failed', 'cancelled'] } },
+      select: { status: true, stage: true, progress: true, jobId: true, completedAt: true, cancelRequested: true },
+    });
+    if (!documentBeforeAttempt) throw new NotFoundException('DOCUMENT_NOT_FOUND');
     if (['queued', 'processing', 'reindexing'].includes(version.status))
       throw new BadRequestException('VERSION_JOB_ALREADY_ACTIVE');
     const jobId = randomUUID();
     const nextGeneration = version.indexGeneration + 1;
-    await this.prisma.$transaction([
-      this.prisma.appDocumentVersion.update({
-        where: { id: version.id },
-        data: {
-          status: 'reindexing',
-          jobId,
-          cancelRequested: false,
-          publishRequested: publishAfter,
-          indexGeneration: nextGeneration,
-        },
-      }),
-      this.prisma.appDocument.updateMany({
-        where: { id: documentId, tenantId },
-        data: {
-          jobId,
-          ...(version.activeIndexGeneration === null
-            ? { status: 'queued', stage: 'queued', progress: null }
-            : {}),
-        },
-      }),
-      this.prisma.documentProgressEvent.create({
-        data: {
-          documentId,
-          tenantId,
-          jobId,
-          attempt: 0,
-          stage: 'queued',
-          status: 'queued',
-          startedAt: new Date(),
-        },
-      }),
-    ]);
+    await this.prisma.$transaction(async (tx) => {
+        const documentClaim = await tx.appDocument.updateMany({
+          where: {
+            id: documentId,
+            tenantId,
+            deleteRequested: false,
+            cancelRequested: documentBeforeAttempt.cancelRequested,
+            status: { in: ['ready', 'failed', 'cancelled'] },
+          },
+          data: {
+            jobId,
+            ...(version.activeIndexGeneration === null
+              ? { status: 'queued', stage: 'queued', progress: null }
+              : {}),
+            errorCode: null,
+            failureCode: null,
+            completedAt: null,
+            cancelRequested: false,
+          },
+        });
+        if (documentClaim.count !== 1) throw new BadRequestException('DOCUMENT_REMOVAL_PENDING');
+        const versionClaim = await tx.appDocumentVersion.updateMany({
+          where: {
+            id: version.id,
+            documentId,
+            tenantId,
+            status: { in: ['ready', 'failed', 'cancelled'] },
+            cancelRequested: version.cancelRequested,
+          },
+          data: {
+            status: version.activeIndexGeneration === null ? 'queued' : 'reindexing',
+            jobId,
+            cancelRequested: false,
+            publishRequested: publishAfter,
+            indexGeneration: nextGeneration,
+          },
+        });
+        if (versionClaim.count !== 1) throw new BadRequestException('VERSION_JOB_ALREADY_ACTIVE');
+        await tx.documentProgressEvent.create({
+          data: {
+            documentId,
+            tenantId,
+            jobId,
+            attempt: 0,
+            stage: 'queued',
+            status: 'queued',
+            startedAt: new Date(),
+          },
+        });
+      }, { isolationLevel: 'Serializable' });
     try {
       await this.queue.enqueue(
         {
@@ -822,7 +921,7 @@ export class DocumentsService implements OnModuleInit {
           tenantId,
           userId,
           storageKey: version.storageKey,
-          storageProvider: version.storageProvider === 'DTOS' ? 'DTOS' : 'LOCAL',
+          storageProvider: this.storage.provider(version.storageProvider),
           filename: version.filename,
           checksum: version.checksum || '',
           fileSize: Number(version.fileSize),
@@ -831,8 +930,24 @@ export class DocumentsService implements OnModuleInit {
       );
     } catch (error) {
       await this.prisma.appDocumentVersion.updateMany({
-        where: { id: version.id, jobId },
-        data: { status: version.activeIndexGeneration ? 'ready' : 'failed' },
+        where: { id: version.id, jobId, cancelRequested: false },
+        data: { status: version.activeIndexGeneration !== null ? 'ready' : 'failed', jobId: null, cancelRequested: false, publishRequested: false },
+      });
+      await this.prisma.appDocument.updateMany({
+        where: { id: documentId, tenantId, jobId, deleteRequested: false, cancelRequested: false },
+        data: {
+          jobId: documentBeforeAttempt.jobId,
+          status: documentBeforeAttempt.status,
+          stage: documentBeforeAttempt.stage,
+          progress: documentBeforeAttempt.progress,
+          errorCode: version.activeIndexGeneration === null ? 'DOCUMENT_JOB_ENQUEUE_FAILED' : null,
+          failureCode: version.activeIndexGeneration === null ? 'DOCUMENT_JOB_ENQUEUE_FAILED' : null,
+          completedAt: documentBeforeAttempt.completedAt,
+        },
+      });
+      await this.prisma.documentProgressEvent.updateMany({
+        where: { documentId, tenantId, jobId, status: 'queued' },
+        data: { status: 'failed', failureCode: 'DOCUMENT_JOB_ENQUEUE_FAILED', finishedAt: new Date() },
       });
       throw error;
     }
@@ -852,7 +967,16 @@ export class DocumentsService implements OnModuleInit {
       await job.remove();
       await this.prisma.appDocumentVersion.updateMany({
         where: { id: version.id, jobId: version.jobId },
-        data: { status: version.activeIndexGeneration ? 'ready' : 'cancelled', cancelRequested: true },
+        data: { status: version.activeIndexGeneration !== null ? 'ready' : 'cancelled', cancelRequested: true },
+      });
+      await this.prisma.appDocument.updateMany({
+        where: { id: documentId, tenantId, jobId: version.jobId, deleteRequested: false, cancelRequested: false },
+        data: {
+          ...(version.activeIndexGeneration === null
+            ? { status: 'cancelled', stage: 'cancelled', progress: null, completedAt: new Date() }
+            : {}),
+          jobId: null,
+        },
       });
       return { documentId, versionId, status: 'cancelled' };
     }
@@ -873,7 +997,7 @@ export class DocumentsService implements OnModuleInit {
       files.length > config.maxBatchFiles ||
       files.reduce((total, file) => total + file.size, 0) > config.maxBatchBytes
     ) {
-      await Promise.all(files.map((file) => this.storage.cleanup(file.filename).catch(() => undefined)));
+      await Promise.all(files.map((file) => this.storage.cleanupTemporaryUpload(file.filename).catch(() => undefined)));
       throw new BadRequestException('BATCH_LIMIT_EXCEEDED');
     }
     const accepted = [];
@@ -882,7 +1006,7 @@ export class DocumentsService implements OnModuleInit {
       try {
         accepted.push(await this.upload(file, tenantId, userId));
       } catch (error) {
-        await this.storage.cleanup(file.filename).catch(() => undefined);
+        await this.storage.cleanupTemporaryUpload(file.filename).catch(() => undefined);
         rejected.push({
           filename: safeDisplayName(file.originalName),
           code: (error as { response?: string; message?: string }).response?.toString() || 'UPLOAD_REJECTED',
@@ -894,11 +1018,12 @@ export class DocumentsService implements OnModuleInit {
 
   async remove(id: string, tenantId = config.tenantId, userId?: string) {
     const doc = await this.prisma.appDocument.findFirst({ where: { id, tenantId } });
-    if (!doc) throw new NotFoundException('DOCUMENT_NOT_FOUND');
+    if (!doc) return { id, status: 'removed' };
     const versions = await this.prisma.appDocumentVersion.findMany({
       where: { documentId: id, tenantId },
-      select: { id: true, jobId: true, status: true, storageKey: true, storageProvider: true, activeIndexGeneration: true },
+      select: { id: true, jobId: true, status: true, activeIndexGeneration: true },
     });
+    await this.prisma.appDocument.updateMany({ where: { id, tenantId }, data: { cancelRequested: true, deleteRequested: true, status: 'removing', stage: 'removing' } });
     const activeVersionJobs = versions.filter(
       (version) => version.jobId && ['queued', 'processing', 'reindexing'].includes(version.status),
     );
@@ -912,14 +1037,7 @@ export class DocumentsService implements OnModuleInit {
       }
       if (queueJob && ['waiting', 'delayed', 'waiting-children'].includes(state || ''))
         await queueJob.remove();
-      await this.prisma.appDocumentVersion.updateMany({
-        where: { id: version.id, tenantId },
-        data: {
-          status: version.activeIndexGeneration ? 'ready' : 'cancelled',
-          cancelRequested: true,
-          publishRequested: false,
-        },
-      });
+      await this.prisma.appDocumentVersion.updateMany({ where: { id: version.id, tenantId }, data: { status: 'cancelled', cancelRequested: true, publishRequested: false } });
     }
     if (activeWorker) {
       await this.prisma.$transaction([
@@ -934,41 +1052,21 @@ export class DocumentsService implements OnModuleInit {
       ]);
       return { id, status: 'cancelling' };
     }
-    if (doc.status === 'processing' && doc.stage === 'indexing') {
-      await this.prisma.appDocument.updateMany({
-        where: { id, tenantId },
-        data: { cancelRequested: true, deleteRequested: true, stage: 'cancelling' },
-      });
-      return { id, status: 'cancelling' };
-    }
     if (doc.jobId && ['queued', 'processing'].includes(doc.status)) {
       const queuedJob = await this.queue.queue.getJob(doc.jobId);
       const state = await queuedJob?.getState();
       if (queuedJob && (state === 'waiting' || state === 'delayed' || state === 'waiting-children'))
         await queuedJob.remove();
       if (state === 'active') {
-        await this.prisma.appDocument.updateMany({
-          where: { id, tenantId },
-          data: { cancelRequested: true, deleteRequested: true, stage: 'cancelling' },
-        });
-        return { id, status: 'cancelling' };
+        activeWorker = true;
       }
-      await this.storage.remove(doc.storageProvider, doc.storageKey);
-      await Promise.all(versions.filter((version) => version.storageKey !== doc.storageKey)
-        .map((version) => this.storage.remove(version.storageProvider, version.storageKey)));
-      await this.prisma.appDocument.delete({ where: { id } });
-      return { id, status: 'deleted' };
     }
-    if (doc.status === 'ready') await this.typegraph.deleteDocument(doc.id, tenantId);
-    const uniqueObjects = new Map<string, { provider: string; key: string }>();
-    if (doc.storageKey) uniqueObjects.set(`${doc.storageProvider}:${doc.storageKey}`, { provider: doc.storageProvider, key: doc.storageKey });
-    for (const version of versions) if (version.storageKey)
-      uniqueObjects.set(`${version.storageProvider}:${version.storageKey}`, { provider: version.storageProvider, key: version.storageKey });
-    await Promise.all(
-      [...uniqueObjects.values()].map((item) => this.storage.remove(item.provider, item.key)),
-    );
-    await this.prisma.appDocument.delete({ where: { id } });
-    await this.storageAudit(tenantId, userId, 'DTOS_DOCUMENT_DELETED', { documentId: id });
-    return { id, status: 'deleted' };
+    if (activeWorker) {
+      await this.prisma.appDocument.updateMany({ where: { id, tenantId }, data: { stage: 'cancelling' } });
+      return { id, status: 'cancelling' };
+    }
+    await cleanupPendingDocumentRemoval(this.prisma, this.typegraph, this.storage, id, tenantId, userId);
+    await this.storageAudit(tenantId, userId, 'ICN_AI_DOCUMENT_REMOVED', { documentId: id });
+    return { id, status: 'removed' };
   }
 }

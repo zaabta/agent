@@ -435,6 +435,7 @@ export const documentVersionSchema = z.object({
   replacementReason: z.string().nullable(),
   indexGeneration: z.number(),
   activeIndexGeneration: z.number().nullable(),
+  contentAvailable: z.boolean().optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
   active: z.boolean().optional(),
@@ -459,6 +460,10 @@ export const documentActionResponseSchema = z
     status: z.string(),
   })
   .passthrough();
+export const documentRemovalResponseSchema = z.object({
+  id: z.string(),
+  status: z.enum(["removed", "cancelling"]),
+});
 export const progressStageSchema = z.object({
   id: z.string(),
   stage: z.string(),

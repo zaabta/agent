@@ -3,6 +3,7 @@ import { config } from '../config.js';
 import { currentUsageContext, persistUsage } from '../llm-admin/usage-recorder.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import { randomUUID } from 'node:crypto';
+import { requireTrustedProviderEndpoint } from '../privacy/privacy-policies.js';
 
 interface OllamaChatResponse {
   model?: string;
@@ -30,8 +31,10 @@ export const localOllamaReranker: Reranker<QueryChunkResult> = {
     let status: 'success' | 'failed' = 'success';
     let failure: unknown;
     try {
+      requireTrustedProviderEndpoint('ollama', config.ollamaUrl);
       const response = await fetch(`${config.ollamaUrl.replace(/\/+$/, '')}/api/chat`, {
         method: 'POST',
+        redirect: 'error',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           model: config.model,

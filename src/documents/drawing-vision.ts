@@ -7,7 +7,7 @@ import type { ParseProgressCallback } from './parse-progress.js';
 import { extractImageText } from './ocr-extractor.js';
 import { DOCUMENT_EXTRACTION_DEFAULTS, parseOcrConfiguration, type OcrConfiguration } from './extraction-config.js';
 import { modelEndpoint } from '../llm-admin/runtime-model.js';
-import { resolveProviderTrust } from '../privacy/privacy-policies.js';
+import { requireTrustedProviderEndpoint } from '../privacy/privacy-policies.js';
 
 const label = z.string().trim().min(1).max(250);
 const countCharacters = (text: string) => [...text.matchAll(/[\p{L}\p{N}]/gu)].length;
@@ -55,8 +55,9 @@ async function visionJson<T extends z.ZodType>(
 ): Promise<z.output<T>> {
   if (image.byteLength > 12 * 1024 * 1024) throw new BadRequestException('DRAWING_IMAGE_TOO_LARGE');
   const endpoint = modelEndpoint('ollama');
-  if (resolveProviderTrust('ollama', endpoint) !== 'LOCAL')
-    throw new BadRequestException('DRAWING_VISION_REQUIRES_APPROVED_LOCAL_OLLAMA');
+  if (!endpoint) throw new BadRequestException('DRAWING_VISION_REQUIRES_APPROVED_LOCAL_OLLAMA');
+  try { requireTrustedProviderEndpoint('ollama', endpoint); }
+  catch { throw new BadRequestException('DRAWING_VISION_REQUIRES_APPROVED_LOCAL_OLLAMA'); }
   const started = performance.now(),
     invocationId = randomUUID();
   let status: 'success' | 'failed' = 'success';
@@ -70,6 +71,7 @@ async function visionJson<T extends z.ZodType>(
     try {
       response = await fetch(new URL('/api/chat', endpoint), {
         method: 'POST',
+        redirect: 'error',
         headers: { 'Content-Type': 'application/json' },
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         body: JSON.stringify({

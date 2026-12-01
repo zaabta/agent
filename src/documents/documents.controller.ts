@@ -279,7 +279,7 @@ export class DocumentsController {
         typeof body?.reason === 'string' ? body.reason.trim() || undefined : undefined,
       );
     } catch (error) {
-      await this.storage.cleanup(file.filename).catch(() => undefined);
+      await this.storage.cleanupTemporaryUpload(file.filename).catch(() => undefined);
       throw error;
     }
   }
@@ -430,7 +430,7 @@ export class DocumentsController {
         principal.userId,
       );
     } catch (error) {
-      await this.storage.cleanup(file.filename).catch(() => undefined);
+      await this.storage.cleanupTemporaryUpload(file.filename).catch(() => undefined);
       throw error;
     }
   }
@@ -475,14 +475,14 @@ export class DocumentsController {
     );
   }
   @Delete(':id')
-  @ApiOperation({ summary: 'Cancel processing or delete a tenant document and its TypeGraph index' })
+  @ApiOperation({ summary: 'Remove a tenant document registration and its indexed data from ICN AI' })
   @ApiParam({ name: 'id', description: 'Document UUID.' })
-  @ApiResponse({ status: 200, description: 'Deletion or cancellation result for the tenant document.' })
+  @ApiResponse({ status: 200, description: 'Returns removed or cancelling. The original DTOS file is preserved.' })
   @ApiResponse({
     status: 400,
     description: 'Invalid document ID or deletion cannot be completed in the current state.',
   })
-  @ApiNotFoundResponse({ description: 'DOCUMENT_NOT_FOUND or document belongs to another tenant.' })
+  @ApiNotFoundResponse({ description: 'The document belongs to another tenant.' })
   remove(@Param('id') id: string, @CurrentPrincipal() principal: AuthPrincipal) {
     return this.documents.remove(id, principal.tenantId, principal.userId);
   }

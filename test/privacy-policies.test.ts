@@ -7,6 +7,22 @@ import { LlmAdminController } from '../src/llm-admin/llm-admin.controller.js';
 import { INSTALLATION_OWNER_ONLY } from '../src/auth/installation-owner.decorator.js';
 import { createEvidencePreparationNodes } from '../src/agent/graph/evidence-preparation-nodes.js';
 import { createAgentToolRegistry } from '../src/agent/tools/tool-registry.js';
+import { resolveProviderTrust } from '../src/privacy/privacy-policies.js';
+import { config } from '../src/config.js';
+
+test('local provider trust requires an independently approved normalized endpoint', () => {
+  config.approvedLocalModelEndpoints = ['http://ollama:11434/'];
+  assert.equal(resolveProviderTrust('ollama', 'http://127.0.0.1:11434/v1'), 'EXTERNAL');
+  assert.equal(resolveProviderTrust('ollama', 'http://ollama:11434/v1'), 'LOCAL');
+  assert.equal(resolveProviderTrust('ollama', 'http://unapproved:11434/v1'), 'EXTERNAL');
+  assert.equal(resolveProviderTrust('ollama', 'https://example.com/v1'), 'EXTERNAL');
+  config.approvedLocalModelEndpoints = ['https://example.com:11434'];
+  assert.equal(resolveProviderTrust('ollama', 'https://example.com:11434/v1'), 'EXTERNAL');
+  config.approvedLocalModelEndpoints = ['http://127.0.0.1:11434'];
+  assert.equal(resolveProviderTrust('ollama', 'http://127.0.0.1:11434/v1'), 'LOCAL');
+  assert.equal(resolveProviderTrust('openai', 'http://ollama:11434/v1'), 'EXTERNAL');
+  config.approvedLocalModelEndpoints = [];
+});
 
 const external = { provider: 'openai' } as any;
 

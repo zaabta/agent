@@ -49,6 +49,10 @@ export const config = {
   installationOwnerUserId: process.env.INSTALLATION_OWNER_USER_ID?.trim(),
   tenantId: companyWorkspaceId || process.env.DEV_TENANT_ID || 'demo-workspace',
   ollamaUrl: process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434',
+  approvedLocalModelEndpoints: (process.env.APPROVED_LOCAL_MODEL_ENDPOINTS || '')
+    .split(',')
+    .map((endpoint) => endpoint.trim())
+    .filter(Boolean),
   embedModel: process.env.OLLAMA_EMBED_MODEL || 'nomic-embed-text',
   embedDimensions: Number(process.env.OLLAMA_EMBED_DIMENSIONS || 768),
   typegraphRerank: process.env.TYPEGRAPH_RERANK === 'true',

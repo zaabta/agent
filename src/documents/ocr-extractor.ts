@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { config } from '../config.js';
 import { currentUsageContext, persistUsage } from '../llm-admin/usage-recorder.js';
 import { modelEndpoint } from '../llm-admin/runtime-model.js';
-import { resolveProviderTrust } from '../privacy/privacy-policies.js';
+import { requireTrustedProviderEndpoint } from '../privacy/privacy-policies.js';
 import type { OcrConfiguration } from './extraction-config.js';
 
 type OllamaChatResponse = {
@@ -52,9 +52,10 @@ export function extractImageText(image: Uint8Array, settings: OcrConfiguration, 
 async function extractImageTextRequest(image: Uint8Array, settings: OcrConfiguration, signal?: AbortSignal) {
   if (!settings.enabled) throw new BadRequestException('DOCUMENT_OCR_DISABLED');
   const endpoint = modelEndpoint('ollama');
-  if (resolveProviderTrust('ollama', endpoint) !== 'LOCAL')
-    throw new BadRequestException('DOCUMENT_OCR_REQUIRES_APPROVED_LOCAL_OLLAMA');
-  if (!endpoint || image.byteLength > 12 * 1024 * 1024) throw new BadRequestException('DOCUMENT_OCR_IMAGE_INVALID');
+  if (!endpoint) throw new BadRequestException('DOCUMENT_OCR_IMAGE_INVALID');
+  try { requireTrustedProviderEndpoint('ollama', endpoint); }
+  catch { throw new BadRequestException('DOCUMENT_OCR_REQUIRES_APPROVED_LOCAL_OLLAMA'); }
+  if (image.byteLength > 12 * 1024 * 1024) throw new BadRequestException('DOCUMENT_OCR_IMAGE_INVALID');
 
   const started = performance.now();
   const invocationId = randomUUID();
@@ -67,6 +68,7 @@ async function extractImageTextRequest(image: Uint8Array, settings: OcrConfigura
     try {
       response = await fetch(new URL('/api/chat', endpoint), {
         method: 'POST',
+        redirect: 'error',
         headers: { 'Content-Type': 'application/json' },
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         body: JSON.stringify({

@@ -2,6 +2,7 @@ import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Embedder, EmbedInput } from '@typegraph-ai/sdk';
 import { config } from '../config.js';
+import { requireTrustedProviderEndpoint } from '../privacy/privacy-policies.js';
 
 interface OllamaEmbedResponse {
   embeddings?: unknown;
@@ -83,10 +84,12 @@ export class EmbeddingsService implements Embedder, OnModuleDestroy {
 
   private async embedBatch(texts: string[], abortSignal?: AbortSignal): Promise<number[][]> {
     const endpoint = `${config.ollamaUrl.replace(/\/+$/, '')}/api/embed`;
+    requireTrustedProviderEndpoint('ollama', config.ollamaUrl);
     let response: Response;
     try {
       response = await fetch(endpoint, {
         method: 'POST',
+        redirect: 'error',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ model: config.embedModel, input: texts }),
         signal: abortSignal,

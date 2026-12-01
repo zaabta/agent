@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { config } from '../config.js';
 import { currentUsageContext, persistUsage } from '../llm-admin/usage-recorder.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
+import { requireTrustedProviderEndpoint } from '../privacy/privacy-policies.js';
 
 interface OllamaChatResponse {
   model?: string;
@@ -66,8 +67,10 @@ export class OllamaTypegraphLlmProvider implements LLMProvider {
     const schema = options?.schema as z.ZodType | undefined;
     const format = json && schema?.safeParse ? z.toJSONSchema(schema) : json ? 'json' : undefined;
     try {
+      requireTrustedProviderEndpoint('ollama', config.ollamaUrl);
       const response = await fetch(`${config.ollamaUrl.replace(/\/+$/, '')}/api/chat`, {
         method: 'POST',
+        redirect: 'error',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           model: config.model,

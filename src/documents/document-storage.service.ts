@@ -4,8 +4,10 @@ import { mkdir, open, readFile, stat, unlink } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { config } from '../config.js';
+import type { PrismaService } from '../prisma/prisma.service.js';
 
 export type DocumentStorageProvider = 'LOCAL' | 'DTOS';
+export type StorageCleanupPurpose = 'UNREFERENCED_DOCUMENT_FILE';
 export type StoredFileMetadata = Pick<StorageFile, 'id' | 'name' | 'mimeType' | 'size' | 'sha256' | 'createdAt' | 'folder'>;
 export type StoredUploadedFile = StoredFileMetadata & { storageProvider: DocumentStorageProvider };
 
@@ -15,6 +17,11 @@ export class DocumentStorageService {
   private sdk?: StorageClient;
 
   get configured() { return Boolean(config.dtosClientId && config.dtosClientSecret); }
+
+  provider(value: string | null | undefined): DocumentStorageProvider {
+    if (value === 'LOCAL' || value === 'DTOS') return value;
+    throw new Error('DOCUMENT_STORAGE_PROVIDER_UNSUPPORTED');
+  }
 
   private client(): StorageClient {
     if (!this.configured) throw new ServiceUnavailableException('DTOS_STORAGE_NOT_CONFIGURED');
@@ -77,10 +84,11 @@ export class DocumentStorageService {
 
   async downloadFile(provider: DocumentStorageProvider | string | null | undefined, key: string): Promise<{ content: Buffer; mimeType: string; metadata?: StoredFileMetadata }> {
     if (!key) throw new Error('DOCUMENT_CONTENT_UNAVAILABLE');
-    if (provider !== 'DTOS') {
+    if (provider === 'LOCAL') {
       const content = await readFile(this.pathFor(key));
       return { content, mimeType: 'application/octet-stream' };
     }
+    if (provider !== 'DTOS') throw new Error('DOCUMENT_STORAGE_PROVIDER_UNSUPPORTED');
     const client = this.client();
     try {
       const metadata = await client.get(key);
@@ -91,22 +99,32 @@ export class DocumentStorageService {
 
   async metadata(provider: DocumentStorageProvider | string | null | undefined, key: string): Promise<StoredFileMetadata | null> {
     if (!key) return null;
-    if (provider !== 'DTOS') {
+    if (provider === 'LOCAL') {
       const info = await stat(this.pathFor(key));
       return { id: key, name: key, mimeType: 'application/octet-stream', size: info.size, sha256: '', createdAt: info.birthtime.toISOString(), folder: 'legacy-local' };
     }
+    if (provider !== 'DTOS') throw new Error('DOCUMENT_STORAGE_PROVIDER_UNSUPPORTED');
     return this.client().get(key);
   }
 
-  async remove(provider: DocumentStorageProvider | string | null | undefined, key?: string | null) {
-    if (!key) return;
-    if (provider === 'DTOS') {
-      try { await this.client().delete(key); }
-      catch (error) { if (!(error instanceof StorageError) || error.status !== 404) throw error; }
-      return;
-    }
-    await this.cleanup(key);
+  async cleanupResource(
+    prisma: PrismaService,
+    provider: DocumentStorageProvider | string | null | undefined,
+    key: string | null | undefined,
+    purpose: StorageCleanupPurpose,
+    excludingDocumentId?: string,
+  ) {
+    if (!key || purpose !== 'UNREFERENCED_DOCUMENT_FILE' || provider !== 'LOCAL') return false;
+    const [documentRefs, versionRefs] = await Promise.all([
+      prisma.appDocument.count({ where: { storageProvider: 'LOCAL', storageKey: key, ...(excludingDocumentId ? { NOT: { id: excludingDocumentId } } : {}) } }),
+      prisma.appDocumentVersion.count({ where: { storageProvider: 'LOCAL', storageKey: key, ...(excludingDocumentId ? { documentId: { not: excludingDocumentId } } : {}) } }),
+    ]);
+    if (documentRefs || versionRefs) return false;
+    await this.cleanupLocalFile(key);
+    return true;
   }
+
+  async cleanupTemporaryUpload(key?: string | null) { await this.cleanupLocalFile(key); }
 
   async ensureRoot() { await mkdir(this.root, { recursive: true, mode: 0o700 }); }
   newStorageKey(extension: string) { return `${randomUUID()}${extension}`; }
@@ -121,7 +139,7 @@ export class DocumentStorageService {
     const handle = await open(this.pathFor(key), 'wx', 0o600);
     try { await handle.writeFile(buffer); } finally { await handle.close(); }
   }
-  async cleanup(key?: string | null) {
+  private async cleanupLocalFile(key?: string | null) {
     if (!key) return;
     try { await unlink(this.pathFor(key)); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }

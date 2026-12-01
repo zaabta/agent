@@ -35,6 +35,7 @@ import {
   customToolTestResultSchema,
   conversationPageSchema,
   documentActionResponseSchema,
+  documentRemovalResponseSchema,
   documentListSchema,
   documentSummarySchema,
   documentVersionSchema,
@@ -1346,7 +1347,7 @@ export const api = {
     const { data } = await http.delete(
       `/api/documents/${encodeURIComponent(documentId)}`,
     );
-    return documentActionResponseSchema.parse(data);
+    return documentRemovalResponseSchema.parse(data);
   },
 
   async upload(

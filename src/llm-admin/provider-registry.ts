@@ -34,7 +34,7 @@ export const PROVIDER_DESCRIPTORS = {
     streamUsage: true,
     supportsThinkOption: true,
     probeModel: async (modelId) => {
-      const response = await fetch(`${config.ollamaUrl.replace(/\/+$/, '')}/api/tags`, { signal: AbortSignal.timeout(8000) });
+      const response = await fetch(`${config.ollamaUrl.replace(/\/+$/, '')}/api/tags`, { redirect: 'error', signal: AbortSignal.timeout(8000) });
       const available = response.ok && (((await response.json()) as any).models ?? []).some((model: any) => model.name === modelId);
       return { available, detail: available ? 'installed' : 'not-installed' };
     },
