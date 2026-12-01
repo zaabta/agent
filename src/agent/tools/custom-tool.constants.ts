@@ -1,0 +1,8 @@
+export const TOOL_AUTH_SCOPE = { NONE: 'NONE', SHARED: 'SHARED', PER_USER: 'PER_USER' } as const;
+export const CONNECTION_AUTH_STRATEGY = {
+  NONE: 'NONE', SHARED: 'SHARED', ATOMIC_COOKIE_REFRESH: 'ATOMIC_COOKIE_REFRESH', OAUTH2_REFRESH: 'OAUTH2_REFRESH',
+} as const;
+export const MCP_TRANSPORT = { STREAMABLE_HTTP: 'STREAMABLE_HTTP' } as const;
+export const MCP_AUTH_MODE = { NONE: 'NONE', PER_USER: 'PER_USER' } as const;
+export const CUSTOM_TOOL_RECORD_TYPE = { HTTP_GET: 'HTTP_GET' } as const;
+export const CUSTOM_TOOL_EFFECT = { READ_ONLY: 'READ_ONLY' } as const;

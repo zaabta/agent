@@ -1,5 +1,10 @@
 import { BadRequestException } from '@nestjs/common';
 import { validateCustomToolEndpoint, CustomToolError, jsonSchema, stripSecurityAnnotations, safeToolPath } from './custom-http-tool.js';
+import { customToolAuthScope } from './custom-tool-policy.js';
+import type { ToolAuthScope } from './custom-tool.types.js';
+import { TOOL_AUTH_SCOPE } from './custom-tool.constants.js';
+
+export const CUSTOM_TOOL_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 type ToolParameter = {
   name: string;
@@ -22,7 +27,7 @@ export type ToolDefinition = {
   timeoutMs?: number;
   maxResponseBytes?: number;
   auth?: { headerName: 'Authorization' | 'X-API-Key'; prefix?: string; secret?: string } | null;
-  authScope?: 'NONE' | 'SHARED' | 'PER_USER';
+  authScope?: ToolAuthScope;
   connectionCredentialId?: string | null;
   allowedUserIds?: string[];
 };
@@ -45,8 +50,8 @@ export async function validateCustomToolDefinition(
       throw new BadRequestException(code);
     };
     if (!input || typeof input !== 'object') return fail('INVALID_TOOL_DEFINITION');
-    const authScope = input.authScope ?? (input.auth || input.connectionCredentialId ? 'SHARED' : 'NONE');
-    if (!['NONE', 'SHARED', 'PER_USER'].includes(authScope)) return fail('INVALID_AUTH_SCOPE');
+    const authScope = customToolAuthScope(input.authScope, Boolean(input.auth || input.connectionCredentialId));
+    if (!Object.values(TOOL_AUTH_SCOPE).includes(authScope)) return fail('INVALID_AUTH_SCOPE');
     if (!/^[a-z][a-z0-9_-]{0,63}$/.test(input.name)) return fail('INVALID_TOOL_NAME');
     const displayName =
       typeof input.displayName === 'string' && input.displayName.trim()
@@ -160,18 +165,18 @@ export async function validateCustomToolDefinition(
         return fail('INVALID_AUTH_CONFIGURATION');
     }
     if (input.connectionCredentialId !== undefined && input.connectionCredentialId !== null &&
-      !UUID.test(input.connectionCredentialId)) return fail('INVALID_CONNECTION_CREDENTIAL');
+      !CUSTOM_TOOL_UUID_PATTERN.test(input.connectionCredentialId)) return fail('INVALID_CONNECTION_CREDENTIAL');
     if (input.allowedUserIds !== undefined &&
       (!Array.isArray(input.allowedUserIds) || input.allowedUserIds.length > 100 ||
-        input.allowedUserIds.some((id) => typeof id !== 'string' || !UUID.test(id)) ||
+        input.allowedUserIds.some((id) => typeof id !== 'string' || !CUSTOM_TOOL_UUID_PATTERN.test(id)) ||
         new Set(input.allowedUserIds).size !== input.allowedUserIds.length))
       return fail('INVALID_TOOL_ACCESS_POLICY');
     if (input.connectionCredentialId && input.auth && input.auth !== null)
       return fail('STATIC_AND_SHARED_AUTH_CONFLICT');
-    if ((authScope === 'NONE' && (input.auth || input.connectionCredentialId)) ||
-      (authScope === 'PER_USER' && (input.auth || input.connectionCredentialId || endpoint)))
+    if ((authScope === TOOL_AUTH_SCOPE.NONE && (input.auth || input.connectionCredentialId)) ||
+      (authScope === TOOL_AUTH_SCOPE.PER_USER && (input.auth || input.connectionCredentialId || endpoint)))
       return fail('AUTH_SCOPE_CONFIGURATION_MISMATCH');
-    if (authScope === 'PER_USER') {
+    if (authScope === TOOL_AUTH_SCOPE.PER_USER) {
       const profile = await deps.db().customToolConnectionProfile.findUnique({
         where: { tenantId_id: { tenantId, id: connectionProfile! } },
       });

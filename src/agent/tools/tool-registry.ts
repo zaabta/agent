@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { AuthPrincipal } from '../../auth/auth.types.js';
 import type { StructuredDataService } from '../../documents/structured-data.service.js';
-import type { TypegraphService } from '../../scripts/deploy-typegraph.js';
+import type { TypegraphService } from '../../typegraph/typegraph.service.js';
 import type { BackendTools } from './backend-tools.js';
 import type { StructuredSelection } from '../conversation/structured-selection.js';
 import { mergeRetrievalEvidence } from '../graph/retrieval-policy.js';
@@ -248,10 +248,10 @@ export function createAgentToolRegistry(deps: {
     return [...builtinCatalog, ...custom];
   }
 
-  function resolve(id: string, context: ToolExecutionContext): RegisteredTool | undefined {
+  function resolve(id: string, context: ToolExecutionContext, catalogEntry?: ToolCatalogEntry): RegisteredTool | undefined {
     const tool = builtin.get(id);
     if (tool) return tool;
-    const entry = context.catalog.find((item) => item.id === id);
+    const entry = catalogEntry ?? context.catalog.find((item) => item.id === id);
     if (!entry || !deps.backendTools) return undefined;
     return {
       id,
@@ -275,14 +275,15 @@ export function createAgentToolRegistry(deps: {
   }
 
   async function execute(selection: PlannedToolSelection, context: ToolExecutionContext) {
-    const tool = resolve(selection.id, context);
+    const catalogEntry = context.catalog.find((item) => item.id === selection.id);
+    const tool = resolve(selection.id, context, catalogEntry);
     if (!tool) return { status: 'unavailable' as const };
     if (!tool.authorize({}, context)) throw new Error('REGISTERED_TOOL_UNAUTHORIZED');
-    const inputSchema = context.catalog.find((item) => item.id === selection.id)?.input;
+    const inputSchema = catalogEntry?.input;
     const restoredArgs = context.restore(selection.args, inputSchema);
     const parsed = tool.schema.safeParse(restoredArgs);
     if (!parsed.success) {
-      const schema = context.catalog.find((item) => item.id === selection.id)?.input as
+      const schema = catalogEntry?.input as
         | { required?: unknown[] }
         | undefined;
       const args = restoredArgs && typeof restoredArgs === 'object'
@@ -309,9 +310,7 @@ export function createAgentToolRegistry(deps: {
         input: parsed.data,
         capturedAt: new Date().toISOString(),
         ...(inputSchema ? { inputSchema } : {}),
-        ...(context.catalog.find((entry) => entry.id === tool.id)?.output
-          ? { outputSchema: context.catalog.find((entry) => entry.id === tool.id)?.output }
-          : {}),
+        ...(catalogEntry?.output ? { outputSchema: catalogEntry.output } : {}),
         ...(context.invocationId ? { invocationId: context.invocationId } : {}),
       },
       toolId: tool.id,
