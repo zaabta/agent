@@ -606,7 +606,7 @@ function Shell() {
             <Menu size={19} />
           </button>
           <Link className="header-brand" to="/" aria-label={appConfig.name}>
-            <BrandLogo className="header-brand-logo" />
+            <img alt="ICN AI logo" src="/favicon.svg" />
           </Link>
           <button
             className="icon-button collapse-button"

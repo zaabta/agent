@@ -217,10 +217,6 @@
   flex: none;
   line-height: 0;
 }
-.header-brand-logo {
-  width: 30px;
-  height: 30px;
-}
 .breadcrumbs {
   color: var(--muted);
   align-items: center;
