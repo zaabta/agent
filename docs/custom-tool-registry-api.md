@@ -1,6 +1,6 @@
 # Custom Tool Registry API
 
-This documents the implementation in `src/agent/custom-tools.controller.ts`, `src/agent/backend-tools.ts`, `src/agent/custom-tool-credential-adapters.ts`, and `prisma/schema.prisma`. All routes require the standard bearer-authenticated `ApiAuthGuard` and are rooted at `/api/agent/custom-tools`.
+This documents the implementation in `src/agent/custom-tools.controller.ts`, `src/agent/tools/backend-tools.ts`, `src/agent/tools/custom-tool-credential-adapters.ts`, and `prisma/schema.prisma`. All routes require the standard bearer-authenticated `ApiAuthGuard` and are rooted at `/api/agent/custom-tools`.
 
 ## Authorization
 

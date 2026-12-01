@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { TypegraphService } from '../src/typegraph/typegraph.service.js';
+import { TypegraphService } from '../src/scripts/deploy-typegraph.js';
 
 const tenant = 'tenant-a';
 const documentId = 'doc-current';

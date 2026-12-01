@@ -48,6 +48,9 @@ import {
   llmModelSchema,
   llmProviderSchema,
   llmRoleConfigurationsSchema,
+  privacyConfigurationSchema,
+  privacyDocumentClassificationSchema,
+  privacyDocumentClassificationsSchema,
   llmUsageAnalyticsSchema,
   llmUsageLogsSchema,
   searchResponseSchema,
@@ -71,6 +74,9 @@ export type JobStatus = JobStatusDto;
 export type AgentMessage = AgentMessageDto;
 export type Conversation = ConversationDto;
 export type SitePilotDocument = DocumentDto;
+export type PrivacyConfiguration = z.infer<typeof privacyConfigurationSchema>;
+export type PrivacyPolicy = PrivacyConfiguration["rules"][number];
+export type PrivacyDocumentClassification = z.infer<typeof privacyDocumentClassificationSchema>;
 export type DocumentVersion = z.infer<typeof documentVersionSchema>;
 export type CustomTool = z.infer<typeof customToolSchema>;
 export type CustomToolPayload = z.infer<typeof customToolPayloadSchema>;
@@ -633,6 +639,75 @@ export const api = {
       signal,
     });
     return llmRoleConfigurationsSchema.parse(data);
+  },
+  async privacyConfiguration(tenantId?: string, signal?: AbortSignal) {
+    requireBase();
+    const { data } = await http.get("/api/admin/llm/privacy", {
+      params: tenantId ? { tenantId } : {},
+      signal,
+    });
+    return privacyConfigurationSchema.parse(data);
+  },
+  async createPrivacyPolicy(
+    policy: Omit<PrivacyPolicy, "id"> & { id?: string },
+    tenantId?: string,
+  ) {
+    requireBase();
+    const { data } = await http.post("/api/admin/llm/privacy/policies", policy, {
+      params: tenantId ? { tenantId } : {},
+    });
+    return privacyConfigurationSchema.parse(data);
+  },
+  async updatePrivacyPolicy(id: string, patch: Partial<PrivacyPolicy>, tenantId?: string) {
+    requireBase();
+    const { data } = await http.patch(
+      `/api/admin/llm/privacy/policies/${encodeURIComponent(id)}`,
+      patch,
+      { params: tenantId ? { tenantId } : {} },
+    );
+    return privacyConfigurationSchema.parse(data);
+  },
+  async disablePrivacyPolicy(id: string, tenantId?: string) {
+    requireBase();
+    const { data } = await http.delete(
+      `/api/admin/llm/privacy/policies/${encodeURIComponent(id)}`,
+      { params: tenantId ? { tenantId } : {} },
+    );
+    return privacyConfigurationSchema.parse(data);
+  },
+  async updatePrivacyTerms(terms: string[], tenantId?: string) {
+    requireBase();
+    const { data } = await http.put(
+      "/api/admin/llm/privacy/terms",
+      { terms },
+      { params: tenantId ? { tenantId } : {} },
+    );
+    return privacyConfigurationSchema.parse(data);
+  },
+  async privacyDocumentClassifications(
+    page = 1,
+    limit = 500,
+    tenantId?: string,
+    signal?: AbortSignal,
+  ) {
+    requireBase();
+    const { data } = await http.get("/api/documents/admin/privacy-classifications", {
+      params: { page, limit, ...(tenantId ? { tenantId } : {}) },
+      signal,
+    });
+    return privacyDocumentClassificationsSchema.parse(data);
+  },
+  async setPrivacyDocumentClassification(
+    documentId: string,
+    classification: string,
+    tenantId?: string,
+  ) {
+    requireBase();
+    const { data } = await http.patch(
+      `/api/documents/${encodeURIComponent(documentId)}/privacy-classification`,
+      { classification, ...(tenantId ? { tenantId } : {}) },
+    );
+    return privacyDocumentClassificationSchema.parse(data);
   },
   async setLlmRoleConfiguration(
     role: "planner" | "answer",

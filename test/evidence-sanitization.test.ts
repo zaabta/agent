@@ -1,44 +1,62 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createExternalGptMasker } from '../src/agent/external-gpt-policy.js';
-import { maskEvidenceForModel } from '../src/agent/evidence-sanitization.js';
+import { createPrivacyGateway } from '../src/privacy/privacy-gateway.js';
 
-test('explicit aggregate classifications preserve large numeric measurements but redact unclassified numbers', () => {
-  const output = maskEvidenceForModel(
-    { total: 123456789, recordNumber: 123456789 },
-    {
-      type: 'object',
-      properties: {
-        total: { type: 'integer', 'x-sitepilot-security': 'aggregate' },
-        recordNumber: { type: 'integer' },
-      },
-    },
-    createExternalGptMasker('tenant-a'),
+const external = { provider: 'openai' } as any;
+
+test('aggregate values stay usable and schema-classified identifiers are reversible', () => {
+  const privacy = createPrivacyGateway();
+  privacy.setDestination(external);
+  const output = privacy.protectEvidence(
+    { total: 123456789, employeeId: 102938 },
+    { type: 'object', properties: {
+      total: { type: 'integer', 'x-sitepilot-security': 'aggregate' },
+      employeeId: { type: 'integer', 'x-sitepilot-security': 'personal' },
+    } },
   );
-  assert.equal(output, '{"total":123456789,"recordNumber":"[UNCLASSIFIED_NUMBER]"}');
+  assert.doesNotMatch(output, /123456789/);
+  assert.doesNotMatch(output, /102938/);
+  assert.match(output, /\[FR_/);
+  assert.equal(privacy.restoreForAnswer(output), '{"total":"123456789","employeeId":"102938"}');
 });
 
-test('an explicitly classified aggregate schema carries numeric preservation through nested result objects', () => {
-  const output = maskEvidenceForModel(
-    { total: 184, groups: [{ department: 'Operations', count: 7 }] },
-    { type: 'object', 'x-sitepilot-security': 'aggregate' },
-    createExternalGptMasker('tenant-a'),
+test('secret schema values are irreversibly redacted and unknown numbers restore only locally', () => {
+  const privacy = createPrivacyGateway();
+  privacy.setDestination(external);
+  const output = privacy.protectEvidence(
+    { apiCredential: 'synthetic-secret-923', recordNumber: 123456 },
+    { type: 'object', properties: {
+      apiCredential: { type: 'string', 'x-sitepilot-security': 'secret' },
+      recordNumber: { type: 'integer' },
+    } },
   );
-  assert.equal(output, '{"total":184,"groups":[{"department":"Operations","count":7}]}');
+  assert.doesNotMatch(output, /synthetic-secret-923|123456/);
+  assert.match(output, /REDACTED_SECRET/);
+  assert.match(output, /\[FR_/);
+  assert.equal(privacy.restoreForAnswer(output), '{"apiCredential":"[REDACTED_SECRET]","recordNumber":"123456"}');
+  assert.deepEqual(privacy.restoreForTool({ recordNumber: '123456' }), { recordNumber: 123456 });
 });
 
-test('explicit personal and secret classifications redact values while ordinary secret patterns remain masked', () => {
-  const output = maskEvidenceForModel(
-    { contact: '+1 202 555 0198', apiCredential: 'sk-abcdefghijklmnop', aggregate: 24 },
-    {
-      type: 'object',
-      properties: {
-        contact: { type: 'string', 'x-sitepilot-security': 'personal' },
-        apiCredential: { type: 'string', 'x-sitepilot-security': 'secret' },
-        aggregate: { type: 'integer', 'x-sitepilot-security': 'aggregate' },
-      },
-    },
-    createExternalGptMasker('tenant-a'),
+test('x-sensitivity schema annotations are supported recursively', () => {
+  const privacy = createPrivacyGateway();
+  privacy.setDestination(external);
+  const output = privacy.protectEvidence(
+    { people: [{ employeeId: 'EMP-8042' }] },
+    { type: 'object', properties: { people: { type: 'array', items: { type: 'object', properties: {
+      employeeId: { type: 'string', 'x-sensitivity': 'personal' },
+    } } } } },
   );
-  assert.equal(output, '{"contact":"[REDACTED]","apiCredential":"[REDACTED]","aggregate":24}');
+  assert.doesNotMatch(output, /EMP-8042/);
+  assert.equal(privacy.restoreForAnswer(output), '{"people":[{"employeeId":"EMP-8042"}]}');
+});
+
+test('root classifications carry through nested arrays and objects', () => {
+  const privacy = createPrivacyGateway();
+  privacy.setDestination(external);
+  const output = privacy.protectEvidence(
+    { employees: [{ id: 'EMP-8042' }] },
+    { type: 'object', 'x-sitepilot-security': 'personal' },
+  );
+  assert.doesNotMatch(output, /EMP-8042/);
+  assert.equal(privacy.restoreForAnswer(output), '{"employees":[{"id":"EMP-8042"}]}');
 });

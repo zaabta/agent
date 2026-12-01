@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BackendTools } from '../src/agent/backend-tools.js';
+import { BackendTools } from '../src/agent/tools/backend-tools.js';
 
 const atomicProfile = (tenantId: string, id = 'atomic', baseUrl = 'https://8.8.8.8/') => ({
   tenantId,

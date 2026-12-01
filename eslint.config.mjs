@@ -37,10 +37,10 @@ export default tseslint.config(
   },
   {
     files: [
-      'src/agent/conversation-context.ts',
-      'src/agent/conversation-context.service.ts',
-      'src/agent/user-memory.ts',
-      'src/agent/user-memory.service.ts',
+      'src/agent/conversation/conversation-context.ts',
+      'src/agent/conversation/conversation-context.service.ts',
+      'src/agent/conversation/user-memory.ts',
+      'src/agent/conversation/user-memory.service.ts',
     ],
     rules: { '@typescript-eslint/no-explicit-any': 'error' },
   },

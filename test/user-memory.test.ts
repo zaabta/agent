@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BadRequestException } from '@nestjs/common';
-import { validateUserMemory } from '../src/agent/user-memory.js';
+import { validateUserMemory } from '../src/agent/conversation/user-memory.js';
 import { AgentService } from '../src/agent/agent.service.js';
 
 test('user memories allow bounded profile notes and reject secrets, citations, and prompt-like text', () => {

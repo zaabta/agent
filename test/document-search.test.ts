@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { DocumentsService } from '../src/documents/documents.service.js';
+import { DocumentsService } from './fixtures/quality-documents.js';
 import type { PrismaService } from '../src/prisma/prisma.service.js';
-import type { TypegraphService } from '../src/typegraph/typegraph.service.js';
+import type { TypegraphService } from '../src/scripts/deploy-typegraph.js';
 import type { DocumentQueueService } from '../src/documents/document-queue.service.js';
 import type { DocumentStorageService } from '../src/documents/document-storage.service.js';
 

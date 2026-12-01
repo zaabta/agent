@@ -1,4 +1,5 @@
 import { BadRequestException, Inject, Injectable, OnModuleInit } from '@nestjs/common';
+import { createHash, randomUUID } from 'node:crypto';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { config } from '../config.js';
 import {
@@ -9,6 +10,24 @@ import {
   type CloudProvider,
 } from './provider-credentials.js';
 import { openAIModelSupportsTemperature } from './model-capabilities.js';
+import {
+  PRIVACY_ERRORS,
+  PRIVACY_POLICY_SETTING_KEY,
+  PRIVACY_POLICY_TENANT_SETTING_KEY,
+} from '../privacy/privacy.constants.js';
+import { LLM_PROVIDER, LLM_ROLES } from './llm-admin.constants.js';
+import { LLM_PROVIDERS } from './provider-registry.js';
+import { modelEndpoint } from './runtime-model.js';
+import {
+  invalidatePrivacyPolicyCache,
+  loadPrivacyPolicyConfig,
+  parsePrivacyPolicyConfig,
+  resolveProviderTrust,
+  PRIVACY_ACTIONS,
+  PRIVACY_CLASSIFICATIONS,
+  type PrivacyPolicyConfig,
+  type PrivacyPolicyRule,
+} from '../privacy/privacy-policies.js';
 
 const defaults: Record<string, string> = {
   AGENT_PROVIDER: config.modelProvider,
@@ -154,7 +173,7 @@ export class LlmAdminService implements OnModuleInit {
     });
     const values = Object.fromEntries(rows.map((r) => [r.key, r.value]));
     return Object.fromEntries(
-      (['ROUTER', 'PLANNER', 'ANSWER'] as const).map((role) => {
+      LLM_ROLES.map((role) => {
         const provider = values[`${role}_PROVIDER`] ?? values.AGENT_PROVIDER ?? config.modelProvider;
         const modelId = values[`${role}_MODEL`] ?? values.AGENT_MODEL ?? config.model;
         const configured = values[`${role}_MAX_OUTPUT_TOKENS`]?.trim();
@@ -177,7 +196,7 @@ export class LlmAdminService implements OnModuleInit {
     userId: string,
   ) {
     const normalized = role.toUpperCase();
-    if (!['ROUTER', 'PLANNER', 'ANSWER'].includes(normalized))
+    if (!(LLM_ROLES as readonly string[]).includes(normalized))
       throw new BadRequestException('INVALID_LLM_ROLE');
     if (
       typeof input.provider !== 'string' ||
@@ -188,10 +207,10 @@ export class LlmAdminService implements OnModuleInit {
     )
       throw new BadRequestException('PROVIDER_AND_MODEL_ID_REQUIRED');
     const provider = input.provider;
-    if (!['google', 'ollama', 'openrouter', 'openai'].includes(provider))
+    if (!(LLM_PROVIDERS as readonly string[]).includes(provider))
       throw new BadRequestException('INVALID_PROVIDER');
     if (
-      ['google', 'openrouter', 'openai'].includes(provider) &&
+      (CLOUD_PROVIDERS as readonly string[]).includes(provider) &&
       !(await effectiveCredential(this.prisma, provider as CloudProvider)).key
     )
       throw new BadRequestException('PROVIDER_CREDENTIAL_NOT_CONFIGURED');
@@ -232,7 +251,7 @@ export class LlmAdminService implements OnModuleInit {
     const targetProvider = String(input.AGENT_PROVIDER ?? current.settings.AGENT_PROVIDER);
     const targetModel = String(input.AGENT_MODEL ?? current.settings.AGENT_MODEL);
     if (
-      ['google', 'openrouter', 'openai'].includes(targetProvider) &&
+      (CLOUD_PROVIDERS as readonly string[]).includes(targetProvider) &&
       !(await effectiveCredential(this.prisma, targetProvider as CloudProvider)).key
     )
       throw new BadRequestException('PROVIDER_CREDENTIAL_NOT_CONFIGURED');
@@ -249,7 +268,7 @@ export class LlmAdminService implements OnModuleInit {
     for (const [key, value] of Object.entries(input)) {
       if (!(key in defaults) || typeof value !== 'string' || value.length > 300)
         throw new BadRequestException('INVALID_RUNTIME_SETTING');
-      if (key === 'AGENT_PROVIDER' && !['google', 'ollama', 'openrouter', 'openai'].includes(value))
+      if (key === 'AGENT_PROVIDER' && !(LLM_PROVIDERS as readonly string[]).includes(value))
         throw new BadRequestException('INVALID_PROVIDER');
       if (key === 'OLLAMA_THINK' && !['true', 'false'].includes(value))
         throw new BadRequestException('INVALID_BOOLEAN_SETTING');
@@ -308,6 +327,90 @@ export class LlmAdminService implements OnModuleInit {
     }
     await this.prisma.$transaction(writes);
     return this.settings();
+  }
+
+  async privacyConfiguration(tenantId?: string) {
+    const policy = await loadPrivacyPolicyConfig(this.prisma, tenantId);
+    const ollamaEndpoint = modelEndpoint(LLM_PROVIDER.OLLAMA);
+    const trusted = resolveProviderTrust(LLM_PROVIDER.OLLAMA, ollamaEndpoint) === 'LOCAL';
+    return {
+      classifications: PRIVACY_CLASSIFICATIONS,
+      actions: PRIVACY_ACTIONS,
+      ...policy,
+      providerTrust: {
+        effectiveEndpoint: ollamaEndpoint,
+        trusted,
+        externalProviders: ['openai', 'google', 'openrouter'],
+      },
+    };
+  }
+
+  async createPrivacyPolicy(
+    input: Omit<PrivacyPolicyRule, 'id'> & { id?: string },
+    userId: string,
+    tenantId?: string,
+  ) {
+    const current = await loadPrivacyPolicyConfig(this.prisma, tenantId);
+    const next = this.parsePrivacyConfig({
+      ...current,
+      rules: [...current.rules, { ...input, id: input.id ?? randomUUID() }],
+    });
+    return this.savePrivacyPolicyConfig(next, userId, tenantId);
+  }
+
+  async updatePrivacyPolicy(
+    id: string,
+    patch: Partial<PrivacyPolicyRule>,
+    userId: string,
+    tenantId?: string,
+  ) {
+    const current = await loadPrivacyPolicyConfig(this.prisma, tenantId);
+    if (!current.rules.some((rule) => rule.id === id))
+      throw new BadRequestException(PRIVACY_ERRORS.POLICY_NOT_FOUND);
+    const next = this.parsePrivacyConfig({
+      ...current,
+      rules: current.rules.map((rule) => (rule.id === id ? { ...rule, ...patch, id } : rule)),
+    });
+    return this.savePrivacyPolicyConfig(next, userId, tenantId);
+  }
+
+  async disablePrivacyPolicy(id: string, userId: string, tenantId?: string) {
+    return this.updatePrivacyPolicy(id, { enabled: false }, userId, tenantId);
+  }
+
+  async updatePrivacyTerms(terms: unknown, userId: string, tenantId?: string) {
+    const current = await loadPrivacyPolicyConfig(this.prisma, tenantId);
+    const next = this.parsePrivacyConfig({ ...current, sensitiveTerms: terms });
+    return this.savePrivacyPolicyConfig(next, userId, tenantId);
+  }
+
+  private async savePrivacyPolicyConfig(value: PrivacyPolicyConfig, userId: string, tenantId?: string) {
+    const key = tenantId ? PRIVACY_POLICY_TENANT_SETTING_KEY(tenantId) : PRIVACY_POLICY_SETTING_KEY;
+    const serialized = JSON.stringify(value);
+    const old = await this.prisma.runtimeSetting.findUnique({ where: { key } });
+    const digest = (raw: string | null | undefined) =>
+      `sha256:${createHash('sha256')
+        .update(raw ?? '')
+        .digest('hex')}`;
+    await this.prisma.$transaction([
+      this.prisma.runtimeSettingAudit.create({
+        data: { key, oldValue: digest(old?.value), newValue: digest(serialized), updatedBy: userId },
+      }),
+      this.prisma.runtimeSetting.upsert({
+        where: { key },
+        create: { key, value: serialized, updatedBy: userId },
+        update: { value: serialized, updatedBy: userId },
+      }),
+    ]);
+    invalidatePrivacyPolicyCache(tenantId);
+    return this.privacyConfiguration(tenantId);
+  }
+  private parsePrivacyConfig(input: unknown) {
+    try {
+      return parsePrivacyPolicyConfig(input);
+    } catch {
+      throw new BadRequestException(PRIVACY_ERRORS.POLICY_INVALID);
+    }
   }
   async discover() {
     const models: Array<{

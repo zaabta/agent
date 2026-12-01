@@ -1,6 +1,150 @@
 #root {
   min-height: 100vh;
 }
+.privacy-page {
+  display: grid;
+  gap: 16px;
+}
+.privacy-page .page-intro { align-items: end; }
+.privacy-scope {
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.privacy-scope select,
+.privacy-filters select,
+.privacy-form input,
+.privacy-form select,
+.privacy-form textarea,
+.privacy-term-add input,
+.privacy-document-list select {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--foreground);
+  padding: 9px 10px;
+}
+.privacy-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.privacy-stat {
+  display: grid;
+  gap: 8px;
+  padding: 18px;
+  color: var(--muted);
+}
+.privacy-stat strong { color: var(--foreground); font-size: 20px; }
+.privacy-stat small,
+.privacy-role-table small,
+.privacy-policy-list small,
+.privacy-form small { color: var(--muted); }
+.privacy-panel { min-width: 0; padding: 20px; }
+.privacy-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.privacy-distribution,
+.privacy-mandatory,
+.privacy-role-table,
+.privacy-policy-list,
+.privacy-term-list,
+.privacy-document-list { display: grid; gap: 8px; }
+.privacy-distribution > div,
+.privacy-mandatory > div,
+.privacy-role-table > div,
+.privacy-policy-list > div,
+.privacy-term-list > div,
+.privacy-document-list > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+.privacy-mandatory > div { grid-template-columns: 150px minmax(0, 1fr); }
+.privacy-role-table > div { grid-template-columns: 90px minmax(120px, 1fr); }
+.privacy-role-table small { grid-column: 2; }
+.privacy-policy-list > div { grid-template-columns: minmax(0, 1fr) auto auto auto; }
+.privacy-policy-list small { display: block; margin-top: 4px; }
+.privacy-filters,
+.privacy-term-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 12px 0;
+}
+.privacy-filters label {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0 10px;
+  color: var(--muted);
+}
+.privacy-filters input {
+  flex: 1;
+  min-width: 140px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--foreground);
+  padding: 10px 0;
+}
+.privacy-form {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 12px 0;
+  padding: 14px;
+  border-radius: 10px;
+  background: var(--background);
+}
+.privacy-form > label { display: grid; align-content: start; gap: 6px; font-size: 13px; }
+.privacy-form-wide { grid-column: 1 / -1; }
+.privacy-form textarea { min-height: 70px; resize: vertical; }
+.privacy-checkbox { display: flex !important; align-items: center; }
+.privacy-form-actions { display: flex; align-items: end; gap: 8px; }
+.privacy-term-add input { flex: 1; }
+.privacy-document-list > div {
+  grid-template-columns: minmax(120px, 1fr) auto minmax(140px, auto) auto;
+}
+.privacy-document-list > div > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.privacy-badge {
+  border-radius: 999px;
+  padding: 4px 9px;
+  background: var(--surface-hover, var(--background));
+  font-size: 11px;
+  white-space: nowrap;
+}
+.privacy-notice { margin: 0; color: var(--muted); }
+.privacy-unavailable,
+.privacy-document-help { color: var(--muted); font-size: 13px; }
+@media (max-width: 900px) {
+  .privacy-stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .privacy-columns { grid-template-columns: 1fr; }
+}
+@media (max-width: 620px) {
+  .privacy-form { grid-template-columns: 1fr 1fr; }
+  .privacy-document-list > div { grid-template-columns: minmax(100px, 1fr) auto; }
+  .privacy-document-list select,
+  .privacy-document-list button { grid-column: span 1; }
+  .privacy-mandatory > div { grid-template-columns: 1fr; }
+  .privacy-policy-list > div { grid-template-columns: minmax(0, 1fr) auto auto; }
+  .privacy-policy-list > div > div { grid-column: 1 / -1; }
+}
 .app-shell {
   background: var(--background);
   min-height: 100vh;

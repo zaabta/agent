@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { BackendTools } from '../src/agent/backend-tools.js';
+import { BackendTools } from '../src/agent/tools/backend-tools.js';
 import { CustomToolsController } from '../src/agent/custom-tools.controller.js';
 import { INSTALLATION_OWNER_ONLY } from '../src/auth/installation-owner.decorator.js';
 import { ApiAuthGuard } from '../src/auth/api-auth.guard.js';

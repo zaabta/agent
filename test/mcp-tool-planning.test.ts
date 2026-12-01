@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { plannedToolSelections } from '../src/agent/tool-registry.js';
+import { plannedToolSelections } from '../src/agent/tools/tool-registry.js';
 
 test('planner execution deduplicates repeated native and namespaced tools', () => {
   const selected = plannedToolSelections({ operation: 'sequence', steps: [

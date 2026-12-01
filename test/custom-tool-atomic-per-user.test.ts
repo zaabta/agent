@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BadRequestException, ForbiddenException, UnauthorizedException } from '@nestjs/common';
-import { BackendTools } from '../src/agent/backend-tools.js';
-import { CustomToolError } from '../src/agent/custom-http-tool.js';
-import { parseAtomicSession } from '../src/agent/custom-tool-credential-adapters.js';
+import { BackendTools } from '../src/agent/tools/backend-tools.js';
+import { CustomToolError } from '../src/agent/tools/custom-http-tool.js';
+import { parseAtomicSession } from '../src/agent/tools/custom-tool-credential-adapters.js';
 import { CustomToolsController } from '../src/agent/custom-tools.controller.js';
 import { ApiAuthGuard } from '../src/auth/api-auth.guard.js';
 import { INSTALLATION_OWNER_ONLY } from '../src/auth/installation-owner.decorator.js';

@@ -1,24 +1,25 @@
-import { BackendTools } from './backend-tools.js';
-import { structuredSelectionSchema, type StructuredSelection } from './structured-selection.js';
+import { BackendTools } from './tools/backend-tools.js';
+import { structuredSelectionSchema, type StructuredSelection } from './conversation/structured-selection.js';
 import { Inject, Injectable, NotFoundException, OnModuleDestroy, Optional } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { TypegraphService } from '../typegraph/typegraph.service.js';
+import { TypegraphService } from '../scripts/deploy-typegraph.js';
 import { config } from '../config.js';
 import { StructuredDataService } from '../documents/structured-data.service.js';
 import type { AuthPrincipal } from '../auth/auth.types.js';
-import { readTenantTrace } from './trace-diagnostics.js';
-import { persistPlannerDiagnostic } from './trace-diagnostics.js';
-import { AgentRequestFailure, safeAgentFailure } from './provider-errors.js';
+import { readTenantTrace } from './graph/trace-diagnostics.js';
+import { persistPlannerDiagnostic } from './graph/trace-diagnostics.js';
+import { AgentRequestFailure, safeAgentFailure } from './graph/provider-errors.js';
 import { ActiveAgentRunRegistry, AgentRunCancelledError } from './active-run-registry.js';
-import { ConversationContextService } from './conversation-context.service.js';
-import { conversationEntitiesSchema, conversationEvidenceReferencesSchema } from './conversation-context.js';
-import { UserMemoryService } from './user-memory.service.js';
+import { ConversationContextService } from './conversation/conversation-context.service.js';
+import { conversationEntitiesSchema, conversationEvidenceReferencesSchema } from './conversation/conversation-context.js';
+import { UserMemoryService } from './conversation/user-memory.service.js';
 import { modelForRole, resolveRuntimeModels, type RuntimeModelInput } from '../llm-admin/runtime-model.js';
 import { persistUsage } from '../llm-admin/usage-recorder.js';
-import { createLangGraphOrchestrator } from './langgraph-orchestrator.js';
-import type { PendingToolCall } from './langgraph-orchestrator.js';
-import type { CachedToolEvidence } from './tool-registry.js';
+import { createLangGraphOrchestrator } from './graph/langgraph-orchestrator.js';
+import type { PendingToolCall } from './graph/langgraph-orchestrator.js';
+import type { CachedToolEvidence } from './tools/tool-registry.js';
 import type { Prisma } from '@prisma/client';
+import { loadPrivacyPolicyConfig } from '../privacy/privacy-policies.js';
 
 export interface VerifiedSource {
   citationId: string;
@@ -253,16 +254,25 @@ export class AgentService implements OnModuleDestroy {
     return this.askLangGraph(message, conversationId, principal, runtime);
   }
 
-  protected createGraph(
+  protected async createGraph(
     principal: AuthPrincipal,
     runtime: RuntimeModelInput,
     progress?: (event: string, data: Record<string, unknown>) => Promise<void> | void,
     requestContext?: { conversationId: string; logicalRequestId: string },
   ) {
+    const privacyPolicyConfig = await loadPrivacyPolicyConfig(this.prisma, principal.tenantId);
     return createLangGraphOrchestrator({
       typegraph: this.typegraph,
       structuredData: this.structuredData,
       principal,
+      privacyPolicyConfig,
+      resolveDocumentClassifications: async (ids, tenantId) => {
+        const documents = await this.prisma.appDocument.findMany({ where: { id: { in: ids }, tenantId }, select: { id: true, privacyClassification: true } });
+        return new Map(documents.map((document) => [document.id, document.privacyClassification]));
+      },
+      onPrivacyMetrics: (metrics) => this.prisma.auditLog.create({
+        data: { tenantId: principal.tenantId, userId: principal.userId, action: 'AI_PRIVACY_DECISION', details: metrics as Prisma.InputJsonValue },
+      }).then(() => undefined),
       backendTools: this.backendTools,
       executionContext: requestContext,
       runtime: {
@@ -366,11 +376,12 @@ export class AgentService implements OnModuleDestroy {
   ) {
     const startedAt = performance.now();
     const turn = await this.beginTurn(message, conversationId, principal);
-    const graph = this.createGraph(principal, runtime, undefined, {
+    let graph;
+    try {
+      graph = await this.createGraph(principal, runtime, undefined, {
       conversationId: turn.conversationId,
       logicalRequestId: turn.assistantMessageId,
-    });
-    try {
+      });
       const final = await graph.invoke({
         message,
         history: turn.prompt.slice(0, -1),
@@ -459,17 +470,17 @@ export class AgentService implements OnModuleDestroy {
       turnId: turn.assistantMessageId,
     });
     let timeToFirstTextMs: number | null = null;
-    const graph = this.createGraph(
-      principal,
-      runtime,
-      async (event, data) => {
-        if (event === 'stage' && typeof data.stage === 'string')
-          await this.updateAssistantStage(turn.conversationId, turn.assistantMessageId, data.stage);
-        await write(event, data);
-      },
-      { conversationId: turn.conversationId, logicalRequestId: turn.assistantMessageId },
-    );
     try {
+      const graph = await this.createGraph(
+        principal,
+        runtime,
+        async (event, data) => {
+          if (event === 'stage' && typeof data.stage === 'string')
+            await this.updateAssistantStage(turn.conversationId, turn.assistantMessageId, data.stage);
+          await write(event, data);
+        },
+        { conversationId: turn.conversationId, logicalRequestId: turn.assistantMessageId },
+      );
       const final = await graph.invoke({
         message,
         history: turn.prompt.slice(0, -1),
@@ -724,6 +735,8 @@ export class AgentService implements OnModuleDestroy {
         ...(evidence.inputSchema !== undefined ? { inputSchema: evidence.inputSchema } : {}),
         data: evidence.data,
         ...(evidence.outputSchema !== undefined ? { outputSchema: evidence.outputSchema } : {}),
+        ...(typeof evidence.classification === 'string' ? { classification: evidence.classification } : {}),
+        ...(typeof evidence.invocationId === 'string' ? { invocationId: evidence.invocationId } : {}),
         capturedAt: new Date(capturedAt).toISOString(),
       }];
     }).slice(-4);

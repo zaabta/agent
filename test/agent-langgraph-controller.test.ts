@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
 import { AgentController } from '../src/agent/agent.controller.js';
-import { AgentRequestFailure } from '../src/agent/provider-errors.js';
+import { AgentRequestFailure } from '../src/agent/graph/provider-errors.js';
 
 test('SSE controller emits a safe error and no answer text when LangGraph fails', async () => {
   const agent = {

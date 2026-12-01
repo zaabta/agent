@@ -11,7 +11,7 @@ import {
   resolvePrivateDestination,
   resolvedAddressesAllowed,
   validateCustomToolEndpoint,
-} from '../src/agent/custom-http-tool.js';
+} from '../src/agent/tools/custom-http-tool.js';
 
 const inputSchema = {
   type: 'object',

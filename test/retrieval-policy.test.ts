@@ -5,9 +5,9 @@ import {
   mergeRetrievalEvidence,
   retrievalQueries,
   isEvidenceFollowUp,
-} from '../src/agent/retrieval-policy.js';
-import type { DocumentSearchHit } from '../src/typegraph/typegraph.service.js';
-import { evidenceReferencesForRequest, extractDecisionSentences } from '../src/agent/conversation-context.js';
+} from '../src/agent/graph/retrieval-policy.js';
+import type { DocumentSearchHit } from '../src/scripts/deploy-typegraph.js';
+import { evidenceReferencesForRequest, extractDecisionSentences } from '../src/agent/conversation/conversation-context.js';
 
 const hit = (documentId: string, index: number, version = 'v1'): DocumentSearchHit => ({
   content: 'known evidence',

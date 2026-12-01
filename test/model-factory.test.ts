@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createLangGraphModel, langGraphModelOptions } from '../src/agent/model-factory.js';
+import { createLangGraphModel, langGraphModelOptions } from '../src/agent/graph/model-factory.js';
 import { requiresOpenAIResponsesApi, structuredOutputMethod } from '../src/llm-admin/model-capabilities.js';
 import type { RuntimeModelSnapshot } from '../src/llm-admin/runtime-model.js';
 

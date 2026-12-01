@@ -9,8 +9,8 @@ import {
   safeProviderClientResponse,
   safeProviderFailure,
   withProviderRetry,
-} from '../src/agent/provider-errors.js';
-import { CustomToolError } from '../src/agent/custom-http-tool.js';
+} from '../src/agent/graph/provider-errors.js';
+import { CustomToolError } from '../src/agent/tools/custom-http-tool.js';
 
 test('provider errors map common upstream statuses to stable safe codes', () => {
   assert.deepEqual(classifyProviderError({ statusCode: 429, responseHeaders: { 'retry-after': '3' } }), {

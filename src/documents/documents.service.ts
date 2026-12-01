@@ -5,13 +5,14 @@ import { extname } from 'node:path';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { config } from '../config.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { TypegraphService } from '../typegraph/typegraph.service.js';
+import { TypegraphService } from '../scripts/deploy-typegraph.js';
 import { DocumentQueueService } from './document-queue.service.js';
 import { DocumentStorageService } from './document-storage.service.js';
 import { isDrawing, matchesDrawingImage } from './drawing-vision.js';
 import { SUPPORTED_EXTENSIONS } from './parser.js';
 import type { DocumentListQuery } from './document-list-query.js';
 import { safeDisplayName } from './display-name.js';
+import { PRIVACY_CLASSIFICATIONS, type PrivacyClassification } from '../privacy/privacy-policies.js';
 
 const MIME_BY_EXTENSION: Record<string, string[]> = {
   '.png': ['image/png', 'application/octet-stream'],
@@ -99,6 +100,7 @@ export class DocumentsService implements OnModuleInit {
       status?: string;
       stage?: string | null;
       activeVersionId?: string | null;
+      privacyClassification?: string;
     },
   >(document: T) {
     const statusPresentation =
@@ -143,7 +145,7 @@ export class DocumentsService implements OnModuleInit {
                     detail: 'Refresh this file to get its current status.',
                     tone: 'neutral' as const,
                   };
-    const { storageKey, versions, ...safe } = document;
+    const { storageKey, versions, privacyClassification: _privacyClassification, ...safe } = document;
     return {
       ...safe,
       filename: safeDisplayName(document.filename),
@@ -242,6 +244,36 @@ export class DocumentsService implements OnModuleInit {
     });
     if (!document) throw new NotFoundException('DOCUMENT_NOT_FOUND');
     return this.safeDocument(document);
+  }
+
+  async listPrivacyClassifications(tenantId?: string, page = 1, limit = 100) {
+    const take = Math.max(1, Math.min(500, Math.trunc(limit)));
+    const skip = (Math.max(1, Math.trunc(page)) - 1) * take;
+    const where = tenantId ? { tenantId } : {};
+    const [documents, total] = await this.prisma.$transaction([
+      this.prisma.appDocument.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], skip, take,
+        select: { id: true, tenantId: true, filename: true, privacyClassification: true, createdAt: true } }),
+      this.prisma.appDocument.count({ where }),
+    ]);
+    return {
+      documents: documents.map((document) => ({ ...document, filename: safeDisplayName(document.filename) })),
+      page: Math.max(1, Math.trunc(page)), limit: take, total,
+    };
+  }
+
+  async setPrivacyClassification(id: string, classification: PrivacyClassification, userId: string, tenantId?: string) {
+    if (!PRIVACY_CLASSIFICATIONS.includes(classification)) throw new BadRequestException('INVALID_PRIVACY_CLASSIFICATION');
+    return this.prisma.$transaction(async (tx) => {
+      const where = { id, ...(tenantId ? { tenantId } : {}) };
+      const existing = await tx.appDocument.findFirst({ where, select: { id: true, tenantId: true, privacyClassification: true } });
+      if (!existing) throw new NotFoundException('DOCUMENT_NOT_FOUND');
+      const updated = await tx.appDocument.update({ where: { id }, data: { privacyClassification: classification }, select: { id: true, tenantId: true, filename: true, privacyClassification: true } });
+      await tx.auditLog.create({ data: {
+        tenantId: existing.tenantId, userId, action: 'DOCUMENT_PRIVACY_CLASSIFICATION_UPDATED',
+        details: { documentId: id, oldClassification: existing.privacyClassification, newClassification: classification },
+      } });
+      return { ...updated, filename: safeDisplayName(updated.filename) };
+    });
   }
 
   async downloadContent(documentId: string, tenantId: string, userId?: string, versionId?: string) {
