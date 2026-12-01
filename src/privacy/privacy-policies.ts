@@ -1,7 +1,7 @@
 import type { PrismaService } from '../prisma/prisma.service.js';
+import { isIP } from 'node:net';
 import { scan } from 'flare-redact';
-import { config } from '../config.js';
-import { LLM_PROVIDER } from '../llm-admin/llm-admin.constants.js';
+import { PROVIDER_DESCRIPTORS } from '../llm-admin/provider-registry.js';
 import {
   PRIVACY_ACTION,
   PRIVACY_ACTION_PRECEDENCE,
@@ -49,7 +49,7 @@ const defaultAction: Record<PrivacyProviderTrust, Record<PrivacyClassification, 
     [PRIVACY_CLASSIFICATION.RESTRICTED]: PRIVACY_ACTION.BLOCK,
     [PRIVACY_CLASSIFICATION.AGGREGATE]: PRIVACY_ACTION.MASK,
     [PRIVACY_CLASSIFICATION.SECRET]: PRIVACY_ACTION.REDACT,
-    [PRIVACY_CLASSIFICATION.UNKNOWN]: PRIVACY_ACTION.BLOCK,
+    [PRIVACY_CLASSIFICATION.UNKNOWN]: PRIVACY_ACTION.MASK,
   },
   [PRIVACY_PROVIDER_TRUST_CATEGORY.LOCAL]: {
     [PRIVACY_CLASSIFICATION.PUBLIC]: PRIVACY_ACTION.ALLOW,
@@ -69,7 +69,7 @@ const mandatoryAction: Record<PrivacyProviderTrust, Partial<Record<PrivacyClassi
     [PRIVACY_CLASSIFICATION.CONFIDENTIAL]: PRIVACY_ACTION.MASK,
     [PRIVACY_CLASSIFICATION.RESTRICTED]: PRIVACY_ACTION.BLOCK,
     [PRIVACY_CLASSIFICATION.SECRET]: PRIVACY_ACTION.REDACT,
-    [PRIVACY_CLASSIFICATION.UNKNOWN]: PRIVACY_ACTION.BLOCK,
+    [PRIVACY_CLASSIFICATION.UNKNOWN]: PRIVACY_ACTION.MASK,
   },
   [PRIVACY_PROVIDER_TRUST_CATEGORY.LOCAL]: {
     [PRIVACY_CLASSIFICATION.SECRET]: PRIVACY_ACTION.REDACT,
@@ -77,18 +77,20 @@ const mandatoryAction: Record<PrivacyProviderTrust, Partial<Record<PrivacyClassi
 };
 
 export function resolveProviderTrust(provider: string, effectiveEndpoint?: string): PrivacyProviderTrust {
-  if (provider !== LLM_PROVIDER.OLLAMA || !effectiveEndpoint) return PRIVACY_PROVIDER_TRUST_CATEGORY.EXTERNAL;
+  const descriptor = Object.hasOwn(PROVIDER_DESCRIPTORS, provider)
+    ? PROVIDER_DESCRIPTORS[provider as keyof typeof PROVIDER_DESCRIPTORS]
+    : undefined;
+  if (descriptor?.category !== 'local' || !effectiveEndpoint) return PRIVACY_PROVIDER_TRUST_CATEGORY.EXTERNAL;
   try {
     const endpoint = new URL(effectiveEndpoint);
-    const approvedEndpoint = new URL(`${config.ollamaUrl.replace(/\/+$/, '')}/v1`);
-    const valid = (url: URL) =>
-      ['http:', 'https:'].includes(url.protocol) &&
-      Boolean(url.hostname) &&
-      !url.username &&
-      !url.password &&
-      !url.search &&
-      !url.hash;
-    return valid(endpoint) && valid(approvedEndpoint) && endpoint.href === approvedEndpoint.href
+    const hostname = endpoint.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    const addressFamily = isIP(hostname);
+    const loopback = hostname === 'localhost' || hostname.endsWith('.localhost') ||
+      (addressFamily === 4 && hostname.split('.').map(Number)[0] === 127) ||
+      (addressFamily === 6 && hostname === '::1');
+    const valid = ['http:', 'https:'].includes(endpoint.protocol) && Boolean(hostname) &&
+      !endpoint.username && !endpoint.password && !endpoint.search && !endpoint.hash;
+    return valid && loopback
       ? PRIVACY_PROVIDER_TRUST_CATEGORY.LOCAL
       : PRIVACY_PROVIDER_TRUST_CATEGORY.EXTERNAL;
   } catch {
@@ -144,7 +146,11 @@ export function resolvePrivacyDecision(
     !aggregateApproval
   )
     action = PRIVACY_ACTION.MASK;
-  const minimum = mandatoryAction[context.providerTrust][classification];
+  const unknownDocumentEvidence =
+    context.source === 'document' && context.documentClassification === PRIVACY_CLASSIFICATION.UNKNOWN;
+  const minimum = unknownDocumentEvidence && context.providerTrust === PRIVACY_PROVIDER_TRUST_CATEGORY.EXTERNAL
+    ? PRIVACY_ACTION.BLOCK
+    : mandatoryAction[context.providerTrust][classification];
   if (minimum && PRIVACY_ACTION_PRECEDENCE[action] < PRIVACY_ACTION_PRECEDENCE[minimum]) action = minimum;
   return {
     action,

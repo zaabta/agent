@@ -31,7 +31,7 @@ export function createPrivacyGateway(
   const vaults = new Map<string, Set<Vault>>();
   let vaultState = new WeakMap<Vault, { mappings: Map<string, string>; scannedEntries: number }>();
   const protocolValues = new Set<string>();
-  let numericValues = new Set<string>();
+  const numericPlaceholders = new Set<string>();
   let maskTextVault: Vault | undefined;
   let allowlistCache: string[] | undefined;
   const metrics = {
@@ -215,6 +215,7 @@ export function createPrivacyGateway(
       context: { source?: string; documentClassification?: string; classification?: string } = {},
     ): string {
       const exactValues: string[] = [];
+      const numericValues = new Set<string>();
       const visit = (
         item: unknown,
         contract?: Schema,
@@ -257,9 +258,9 @@ export function createPrivacyGateway(
           if (typeof item !== 'object' || item === null) return item;
         }
         if (action === PRIVACY_ACTION.MASK && (typeof item === 'string' || typeof item === 'number')) {
-          if (typeof item === 'number') numericValues.add(String(item));
           if (explicitlyClassified || decision.fieldSpecific || typeof item === 'number') {
             exactValues.push(String(item));
+            if (typeof item === 'number') numericValues.add(String(item));
             return String(item);
           }
           return maskText(String(item), {
@@ -298,10 +299,29 @@ export function createPrivacyGateway(
         const vault = createVault({
           preset: 'llm',
           enable: ['high_entropy'],
+          redactKeys: false,
           allow: allowlist(),
           terms: [...terms, ...exactValues],
         });
         const masked = vault.redact(prepared);
+        const entriesByPlaceholder = new Map(vault.entries());
+        const placeholders = new Set(entriesByPlaceholder.keys());
+        const collectNumericPlaceholders = (item: unknown, contract?: Schema) => {
+          const type = contract?.type;
+          const numeric = type === 'number' || type === 'integer' ||
+            (Array.isArray(type) && type.some((entry) => entry === 'number' || entry === 'integer'));
+          if (numeric && typeof item === 'string' && placeholders.has(item) &&
+              numericValues.has(entriesByPlaceholder.get(item) ?? ''))
+            numericPlaceholders.add(item);
+          if (Array.isArray(item)) {
+            for (const child of item) collectNumericPlaceholders(child, contract?.items);
+          } else if (item && typeof item === 'object') {
+            const props = contract?.properties ?? {};
+            for (const [key, child] of Object.entries(item))
+              collectNumericPlaceholders(child, props[key] ?? (typeof contract?.additionalProperties === 'object' ? contract.additionalProperties : undefined));
+          }
+        };
+        collectNumericPlaceholders(masked, schema as Schema);
         addVault('evidence', vault);
         return JSON.stringify(masked);
       }
@@ -374,12 +394,20 @@ export function createPrivacyGateway(
       addVault(purpose, vault);
       return model.invoke(safe, options);
     },
-    restoreForTool<T>(value: T, schema?: unknown): T {
-      const restored = restoreFrom(value, ['planner', 'evidence', 'prompt']);
+    restoreForTool(value: unknown, schema?: unknown): unknown {
+      const mappings = new Map(
+        ['planner', 'evidence', 'prompt'].flatMap((purpose) =>
+          [...(vaults.get(purpose) ?? [])].flatMap((vault) => [...(vaultState.get(vault)?.mappings ?? [])]),
+        ),
+      );
       const restoreTypes = (item: unknown, contract?: Schema): unknown => {
         const type = contract?.type;
-        if ((type === 'number' || type === 'integer' || (Array.isArray(type) && type.some((entry) => entry === 'number' || entry === 'integer'))) &&
-          typeof item === 'string' && numericValues.has(item) && Number.isFinite(Number(item))) return Number(item);
+        const numeric = type === 'number' || type === 'integer' ||
+          (Array.isArray(type) && type.some((entry) => entry === 'number' || entry === 'integer'));
+        if (numeric && typeof item === 'string' && numericPlaceholders.has(item)) {
+          const original = mappings.get(item);
+          if (original !== undefined && Number.isFinite(Number(original))) return Number(original);
+        }
         if (Array.isArray(item)) return item.map((child) => restoreTypes(child, contract?.items));
         if (item && typeof item === 'object') {
           const props = contract?.properties ?? {};
@@ -390,7 +418,7 @@ export function createPrivacyGateway(
         }
         return item;
       };
-      return restoreTypes(restored, schema as Schema) as T;
+      return restoreFrom(restoreTypes(value, schema as Schema), ['planner', 'evidence', 'prompt']);
     },
     restoreForAnswer<T>(value: T): T {
       return restoreFrom(value, ['answer', 'clarification', 'planner', 'router', 'evidence', 'prompt']) as T;
@@ -405,7 +433,7 @@ export function createPrivacyGateway(
     reset() {
       vaults.clear();
       protocolValues.clear();
-      numericValues = new Set();
+      numericPlaceholders.clear();
       vaultState = new WeakMap();
       maskTextVault = undefined;
       allowlistCache = undefined;
