@@ -3,6 +3,7 @@ import { config } from '../config.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { DocumentQueueService } from './document-queue.service.js';
 import { DocumentStorageService } from './document-storage.service.js';
+import { APP_DOCUMENT_STATUS, APP_DOCUMENT_VERSION_STATUS, DOCUMENT_PROGRESS_STATUS, TERMINAL_DOCUMENT_STATUSES } from './documents.constants.js';
 
 const PROGRESS_BANDS: Record<string, readonly [number, number]> = {
   upload: [0, 3],
@@ -28,7 +29,7 @@ const PROGRESS_BANDS: Record<string, readonly [number, number]> = {
 };
 
 function estimateOverallPercent(stage: string, stagePercent: number | null, status: string) {
-  if (status === 'ready') return 100;
+  if (status === APP_DOCUMENT_STATUS.READY) return 100;
   const band = PROGRESS_BANDS[stage];
   if (!band) return null;
   const [start, end] = band;
@@ -83,8 +84,8 @@ export class JobsService {
       'pruning',
       'publication',
       'completed',
-      'cancelled',
-      'failed',
+      APP_DOCUMENT_STATUS.CANCELLED,
+      APP_DOCUMENT_STATUS.FAILED,
     ];
     const events = loadedEvents.sort(
       (left, right) =>
@@ -100,21 +101,21 @@ export class JobsService {
     const queueState = (await queueJob?.getState().catch(() => 'unknown')) || 'unknown';
     const status = version
       ? {
-          queued: 'queued',
-          processing: 'processing',
-          reindexing: 'processing',
-          ready: 'ready',
-          failed: 'failed',
-          cancelled: 'cancelled',
+          [APP_DOCUMENT_VERSION_STATUS.QUEUED]: APP_DOCUMENT_STATUS.QUEUED,
+          [APP_DOCUMENT_VERSION_STATUS.PROCESSING]: APP_DOCUMENT_STATUS.PROCESSING,
+          [APP_DOCUMENT_VERSION_STATUS.REINDEXING]: APP_DOCUMENT_STATUS.PROCESSING,
+          [APP_DOCUMENT_VERSION_STATUS.READY]: APP_DOCUMENT_STATUS.READY,
+          [APP_DOCUMENT_VERSION_STATUS.FAILED]: APP_DOCUMENT_STATUS.FAILED,
+          [APP_DOCUMENT_VERSION_STATUS.CANCELLED]: APP_DOCUMENT_STATUS.CANCELLED,
         }[version.status] || version.status
       : doc.status;
-    const active = status === 'processing' || queueState === 'active';
+    const active = status === APP_DOCUMENT_STATUS.PROCESSING || queueState === 'active';
     const queueExpectation: Record<string, string[]> = {
-      queued: ['waiting', 'wait', 'delayed', 'paused', 'waiting-children'],
-      processing: ['active'],
-      ready: ['completed'],
-      failed: ['failed'],
-      cancelled: ['completed', 'failed', 'unknown'],
+      [APP_DOCUMENT_STATUS.QUEUED]: ['waiting', 'wait', 'delayed', 'paused', 'waiting-children'],
+      [APP_DOCUMENT_STATUS.PROCESSING]: ['active'],
+      [APP_DOCUMENT_STATUS.READY]: ['completed'],
+      [APP_DOCUMENT_STATUS.FAILED]: ['failed'],
+      [APP_DOCUMENT_STATUS.CANCELLED]: ['completed', 'failed', 'unknown'],
     };
     const consistency =
       queueState === 'unknown'
@@ -129,7 +130,7 @@ export class JobsService {
       ? Math.max(0, (latest.finishedAt?.getTime() ?? now) - latest.startedAt.getTime())
       : 0;
     const latestRate =
-      latest?.status === 'running' && latest.completedUnits != null && latestElapsedMs >= 2000
+      latest?.status === DOCUMENT_PROGRESS_STATUS.RUNNING && latest.completedUnits != null && latestElapsedMs >= 2000
         ? latest.completedUnits / (latestElapsedMs / 1000)
         : null;
     const latestStagePercent =
@@ -163,7 +164,7 @@ export class JobsService {
         stageProgressMode: latestStagePercent === null ? 'indeterminate' : 'measured',
         overallPercent,
         overallProgressMode:
-          status === 'ready' ? 'complete' : overallPercent === null ? 'indeterminate' : 'estimated',
+          status === APP_DOCUMENT_STATUS.READY ? 'complete' : overallPercent === null ? 'indeterminate' : 'estimated',
         completedUnits: latest?.completedUnits ?? null,
         totalUnits: latest?.totalUnits ?? null,
         remainingUnits,
@@ -236,7 +237,7 @@ export class JobsService {
     const target = await this.document(jobId, tenantId);
     const { doc, version } = target;
     const status = version?.status || doc.status;
-    if (['ready', 'failed', 'cancelled'].includes(status)) return this.view(target);
+    if (TERMINAL_DOCUMENT_STATUSES.includes(status)) return this.view(target);
     const job = await this.queue.queue.getJob(jobId);
     const state = await job?.getState();
     if (job && (state === 'waiting' || state === 'delayed' || state === 'waiting-children')) {
@@ -245,14 +246,14 @@ export class JobsService {
       await this.prisma.$transaction([
         this.prisma.documentProgressEvent.updateMany({
           where: { documentId: doc.id, tenantId, jobId, finishedAt: null },
-          data: { status: 'cancelled', finishedAt: cancelledAt },
+          data: { status: DOCUMENT_PROGRESS_STATUS.CANCELLED, finishedAt: cancelledAt },
         }),
         ...(version
           ? [
               this.prisma.appDocumentVersion.updateMany({
                 where: { id: version.id, tenantId, jobId },
                 data: {
-                  status: version.activeIndexGeneration ? 'ready' : 'cancelled',
+                  status: version.activeIndexGeneration ? APP_DOCUMENT_VERSION_STATUS.READY : APP_DOCUMENT_VERSION_STATUS.CANCELLED,
                   cancelRequested: true,
                   publishRequested: false,
                 },
@@ -262,8 +263,8 @@ export class JobsService {
               this.prisma.appDocument.updateMany({
                 where: { id: doc.id, tenantId },
                 data: {
-                  status: 'cancelled',
-                  stage: 'cancelled',
+                  status: APP_DOCUMENT_STATUS.CANCELLED,
+                  stage: APP_DOCUMENT_STATUS.CANCELLED,
                   progress: null,
                   cancelRequested: true,
                   completedAt: cancelledAt,
@@ -276,8 +277,8 @@ export class JobsService {
               this.prisma.appDocument.updateMany({
                 where: { id: doc.id, tenantId, jobId, activeVersionId: null },
                 data: {
-                  status: 'cancelled',
-                  stage: 'cancelled',
+                  status: APP_DOCUMENT_STATUS.CANCELLED,
+                  stage: APP_DOCUMENT_STATUS.CANCELLED,
                   progress: null,
                   completedAt: cancelledAt,
                   storageKey: null,
@@ -291,8 +292,8 @@ export class JobsService {
             tenantId,
             jobId,
             attempt: job.attemptsMade + 1,
-            stage: 'cancelled',
-            status: 'cancelled',
+            stage: APP_DOCUMENT_STATUS.CANCELLED,
+            status: DOCUMENT_PROGRESS_STATUS.CANCELLED,
             startedAt: cancelledAt,
             finishedAt: cancelledAt,
           },
@@ -394,19 +395,19 @@ export class JobsService {
         if (stablePayload !== previous) {
           previous = stablePayload;
           const event =
-            snapshot.status === 'ready'
+            snapshot.status === APP_DOCUMENT_STATUS.READY
               ? 'completed'
-              : snapshot.status === 'failed'
-                ? 'failed'
-                : snapshot.status === 'cancelled'
-                  ? 'cancelled'
+              : snapshot.status === APP_DOCUMENT_STATUS.FAILED
+                ? APP_DOCUMENT_STATUS.FAILED
+                : snapshot.status === APP_DOCUMENT_STATUS.CANCELLED
+                  ? APP_DOCUMENT_STATUS.CANCELLED
                   : 'status';
           res.write(`${cursor ? `id: ${cursor}\n` : ''}event: ${event}\ndata: ${payload}\n\n`);
-        } else if (firstSnapshot && ['ready', 'failed', 'cancelled'].includes(snapshot.status)) {
-          const event = snapshot.status === 'ready' ? 'completed' : snapshot.status;
+        } else if (firstSnapshot && TERMINAL_DOCUMENT_STATUSES.includes(snapshot.status)) {
+          const event = snapshot.status === APP_DOCUMENT_STATUS.READY ? 'completed' : snapshot.status;
           res.write(`event: ${event}\ndata: ${payload}\n\n`);
         } else if (initialized) res.write(': keepalive\n\n');
-        if (['ready', 'failed', 'cancelled'].includes(snapshot.status)) {
+        if (TERMINAL_DOCUMENT_STATUSES.includes(snapshot.status)) {
           stop();
           res.end();
         }

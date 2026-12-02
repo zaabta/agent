@@ -20,6 +20,7 @@ import {
 } from "../../lib/api/client";
 import { subscribeJobEvents } from "../../lib/sse/job-events";
 import { useAuth } from "../../lib/auth/AuthProvider";
+import { APP_DOCUMENT_STATUS, DOCUMENT_UPLOAD_STAGE, FAILED_OR_CANCELLED_DOCUMENT_STATUSES, SUCCESSFUL_DOCUMENT_JOB_STATUSES } from "./documents.constants";
 
 const XLSX_MIME =
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -58,8 +59,7 @@ type UploadRow = {
   backendStatus?: string;
   failureCode?: string;
   transferPercent?: number | null;
-  stage:
-    "ready" | "uploading" | "processing" | "indexed" | "failed" | "cancelled";
+  stage: (typeof DOCUMENT_UPLOAD_STAGE)[keyof typeof DOCUMENT_UPLOAD_STAGE];
   error?: string;
 };
 
@@ -79,7 +79,7 @@ function restoreJobs(tenantId: string, userId: string): UploadRow[] {
               typeof row.fileName === "string" &&
               typeof row.size === "number",
           )
-          .map((row) => ({ ...row, stage: "processing" as const }))
+          .map((row) => ({ ...row, stage: DOCUMENT_UPLOAD_STAGE.PROCESSING }))
       : [];
     return restored;
   } catch {
@@ -115,7 +115,7 @@ function jobIngestionComplete(job: JobStatus | undefined) {
   // spinning forever.
   return (
     !!job &&
-    (["ready", "completed"].includes(job.status) ||
+    (SUCCESSFUL_DOCUMENT_JOB_STATUSES.includes(job.status) ||
       job.stage === "completed" ||
       job.progressDetails?.stage === "completed")
   );
@@ -154,7 +154,7 @@ export function DocumentUpload() {
       refetchInterval: (query: { state: { data?: JobStatus } }) =>
         query.state.data &&
         (jobIngestionComplete(query.state.data) ||
-          ["failed", "cancelled"].includes(query.state.data.status))
+          FAILED_OR_CANCELLED_DOCUMENT_STATUSES.includes(query.state.data.status))
           ? false
           : 1500,
     })),
@@ -164,9 +164,9 @@ export function DocumentUpload() {
       trackedRows.filter((row, index) => {
         const status = jobs[index]?.data?.status;
         return (
-          row.stage === "processing" &&
+          row.stage === DOCUMENT_UPLOAD_STAGE.PROCESSING &&
           !jobIngestionComplete(jobs[index]?.data) &&
-          !["failed", "cancelled"].includes(status ?? "")
+          !FAILED_OR_CANCELLED_DOCUMENT_STATUSES.includes(status ?? "")
         );
       }),
     [trackedRows, jobs],
@@ -274,7 +274,7 @@ export function DocumentUpload() {
       if (document)
         updateAcceptedDocument({
           ...document,
-          status: complete ? "ready" : job.status,
+          status: complete ? APP_DOCUMENT_STATUS.READY : job.status,
           active: complete,
         });
     }
@@ -289,7 +289,7 @@ export function DocumentUpload() {
       fileName: file.name,
       size: file.size,
       file,
-      stage: "ready" as const,
+      stage: DOCUMENT_UPLOAD_STAGE.READY,
     }));
     setRows((current) => [...current, ...accepted]);
   }, []);
@@ -316,7 +316,7 @@ export function DocumentUpload() {
   ) {
     updateAcceptedDocument(created.document);
     update(rowId, {
-      stage: "processing",
+      stage: DOCUMENT_UPLOAD_STAGE.PROCESSING,
       jobId: created.jobId,
       documentId: created.documentId,
       backendStatus: created.status,
@@ -328,7 +328,7 @@ export function DocumentUpload() {
 
   async function startUploads() {
     if (uploading || !auth.session) return;
-    const pending = rows.filter((row) => row.stage === "ready" && row.file);
+    const pending = rows.filter((row) => row.stage === DOCUMENT_UPLOAD_STAGE.READY && row.file);
     if (!pending.length) return;
     setUploading(true);
     try {
@@ -336,7 +336,7 @@ export function DocumentUpload() {
       // Run each file independently so one rejection does not stop the rest.
       for (const row of pending) {
         update(row.id, {
-          stage: "uploading",
+          stage: DOCUMENT_UPLOAD_STAGE.UPLOADING,
           transferPercent: 0,
           error: undefined,
         });
@@ -350,7 +350,7 @@ export function DocumentUpload() {
           });
         } catch (error) {
           update(row.id, {
-            stage: "failed",
+            stage: DOCUMENT_UPLOAD_STAGE.FAILED,
             transferPercent: undefined,
             error: displayError(error),
           });
@@ -365,12 +365,12 @@ export function DocumentUpload() {
     if (!row.file || uploading || !auth.session) return;
     update(row.id, {
       jobId: undefined,
-      stage: "ready",
+      stage: DOCUMENT_UPLOAD_STAGE.READY,
       error: undefined,
       transferPercent: undefined,
     });
     setUploading(true);
-    update(row.id, { stage: "uploading", transferPercent: 0 });
+    update(row.id, { stage: DOCUMENT_UPLOAD_STAGE.UPLOADING, transferPercent: 0 });
     try {
       const created = await api.upload(row.file, (percent) =>
         update(row.id, { transferPercent: percent }),
@@ -381,7 +381,7 @@ export function DocumentUpload() {
       });
     } catch (error) {
       update(row.id, {
-        stage: "failed",
+        stage: DOCUMENT_UPLOAD_STAGE.FAILED,
         error: displayError(error),
         transferPercent: undefined,
       });
@@ -391,7 +391,7 @@ export function DocumentUpload() {
   }
 
   const uploadable =
-    canWriteDocuments && rows.some((row) => row.stage === "ready" && row.file);
+    canWriteDocuments && rows.some((row) => row.stage === DOCUMENT_UPLOAD_STAGE.READY && row.file);
   const derivedRows = rows.map((row) => {
     if (!row.jobId) return row;
     const jobIndex = trackedRows.findIndex((item) => item.jobId === row.jobId);
@@ -400,36 +400,36 @@ export function DocumentUpload() {
     if (jobIngestionComplete(job))
       return {
         ...row,
-        stage: "indexed" as const,
-        backendStatus: "ready",
+        stage: DOCUMENT_UPLOAD_STAGE.INDEXED,
+        backendStatus: APP_DOCUMENT_STATUS.READY,
         failureCode: undefined,
         error: undefined,
       };
-    if (job.status === "cancelled")
+    if (job.status === APP_DOCUMENT_STATUS.CANCELLED)
       return {
         ...row,
-        stage: "cancelled" as const,
+        stage: DOCUMENT_UPLOAD_STAGE.CANCELLED,
         backendStatus: job.status,
         failureCode: job.errorCode,
         error: undefined,
       };
-    if (job.status === "failed")
+    if (job.status === APP_DOCUMENT_STATUS.FAILED)
       return {
         ...row,
-        stage: "failed" as const,
+        stage: DOCUMENT_UPLOAD_STAGE.FAILED,
         backendStatus: job.status,
         failureCode: job.errorCode,
         error: job.errorCode ?? "Processing failed.",
       };
     return {
       ...row,
-      stage: "processing" as const,
+      stage: DOCUMENT_UPLOAD_STAGE.PROCESSING,
       backendStatus: job.status,
       failureCode: job.errorCode,
     };
   });
   const visibleUploadRows = derivedRows.filter(
-    (row) => row.stage !== "indexed",
+    (row) => row.stage !== DOCUMENT_UPLOAD_STAGE.INDEXED,
   );
 
   return (
@@ -537,20 +537,20 @@ export function DocumentUpload() {
                     ? `~${formatDuration(details.etaMs)} left in this stage`
                     : "";
                 const status =
-                  row.stage === "indexed"
+                  row.stage === DOCUMENT_UPLOAD_STAGE.INDEXED
                     ? "Ready"
-                    : row.stage === "failed"
+                    : row.stage === DOCUMENT_UPLOAD_STAGE.FAILED
                       ? `Failed${row.backendStatus ? ` · ${row.backendStatus}` : ""}`
-                      : row.stage === "cancelled"
+                      : row.stage === DOCUMENT_UPLOAD_STAGE.CANCELLED
                         ? `Cancelled${row.backendStatus ? ` · ${row.backendStatus}` : ""}`
-                        : row.stage === "uploading"
+                        : row.stage === DOCUMENT_UPLOAD_STAGE.UPLOADING
                           ? "Uploading"
-                          : row.stage === "processing"
+                          : row.stage === DOCUMENT_UPLOAD_STAGE.PROCESSING
                             ? `Processing · ${stage}`
                             : "Ready to upload";
                 return (
                   <article
-                    className={`batch-upload-item ${row.stage === "failed" ? "failed" : ""}`}
+                    className={`batch-upload-item ${row.stage === DOCUMENT_UPLOAD_STAGE.FAILED ? DOCUMENT_UPLOAD_STAGE.FAILED : ""}`}
                     key={row.id}
                   >
                     <span className="upload-file-type">
@@ -562,7 +562,7 @@ export function DocumentUpload() {
                       <small>
                         {formatBytes(row.size)} · {status}
                       </small>
-                      {row.stage === "uploading" && (
+                      {row.stage === DOCUMENT_UPLOAD_STAGE.UPLOADING && (
                         <>
                           <div className="progress-track">
                             <span
@@ -577,7 +577,7 @@ export function DocumentUpload() {
                           </small>
                         </>
                       )}
-                      {row.stage === "processing" && (
+                      {row.stage === DOCUMENT_UPLOAD_STAGE.PROCESSING && (
                         <>
                           <div
                             className={`progress-track ${overallDeterminate ? "" : "indeterminate"}`}
@@ -613,7 +613,7 @@ export function DocumentUpload() {
                           </small>
                         </>
                       )}
-                      {row.stage === "indexed" && (
+                      {row.stage === DOCUMENT_UPLOAD_STAGE.INDEXED && (
                         <>
                           <div
                             className="progress-track"
@@ -628,7 +628,7 @@ export function DocumentUpload() {
                           <small>Ingestion · Ready · 100%</small>
                         </>
                       )}
-                      {row.stage === "processing" && jobQuery?.isError && (
+                      {row.stage === DOCUMENT_UPLOAD_STAGE.PROCESSING && jobQuery?.isError && (
                         <small className="job-error">
                           Could not refresh job status.{" "}
                           {displayError(jobQuery.error)}{" "}
@@ -644,8 +644,8 @@ export function DocumentUpload() {
                       {row.error && (
                         <small className="job-error">{row.error}</small>
                       )}
-                      {(row.stage === "failed" ||
-                        row.stage === "cancelled") && (
+                      {(row.stage === DOCUMENT_UPLOAD_STAGE.FAILED ||
+                        row.stage === DOCUMENT_UPLOAD_STAGE.CANCELLED) && (
                         <small className="job-error">
                           {row.failureCode
                             ? `Failure code · ${row.failureCode}`
@@ -653,12 +653,12 @@ export function DocumentUpload() {
                         </small>
                       )}
                     </div>
-                    {row.stage === "indexed" ? (
+                    {row.stage === DOCUMENT_UPLOAD_STAGE.INDEXED ? (
                       <CheckCircle2
                         size={17}
                         className="upload-complete-icon"
                       />
-                    ) : row.stage === "failed" || row.stage === "cancelled" ? (
+                    ) : row.stage === DOCUMENT_UPLOAD_STAGE.FAILED || row.stage === DOCUMENT_UPLOAD_STAGE.CANCELLED ? (
                       <div className="upload-row-actions">
                         {row.file && canWriteDocuments && (
                           <button
@@ -683,7 +683,7 @@ export function DocumentUpload() {
                           Dismiss
                         </button>
                       </div>
-                    ) : row.stage === "processing" && row.jobId ? (
+                    ) : row.stage === DOCUMENT_UPLOAD_STAGE.PROCESSING && row.jobId ? (
                       canWriteDocuments ? (
                         <button
                           type="button"
@@ -699,7 +699,7 @@ export function DocumentUpload() {
                           <X size={13} /> Cancel
                         </button>
                       ) : null
-                    ) : row.stage === "uploading" ? (
+                    ) : row.stage === DOCUMENT_UPLOAD_STAGE.UPLOADING ? (
                       <LoaderCircle size={16} className="spin" />
                     ) : (
                       <button
@@ -730,7 +730,7 @@ export function DocumentUpload() {
               <Upload size={15} />
               {uploading
                 ? "Uploading files…"
-                : `Upload ${rows.filter((row) => row.stage === "ready" && row.file).length} file${rows.filter((row) => row.stage === "ready" && row.file).length === 1 ? "" : "s"}`}
+                : `Upload ${rows.filter((row) => row.stage === DOCUMENT_UPLOAD_STAGE.READY && row.file).length} file${rows.filter((row) => row.stage === DOCUMENT_UPLOAD_STAGE.READY && row.file).length === 1 ? "" : "s"}`}
             </button>
           )}
         </section>

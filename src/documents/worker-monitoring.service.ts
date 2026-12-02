@@ -8,6 +8,7 @@ import type { Queue } from 'bullmq';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { config } from '../config.js';
 import { DOCUMENT_QUEUE } from './document-queue.constants.js';
+import { ACTIVE_VERSION_STATUSES, APP_DOCUMENT_STATUS, APP_DOCUMENT_VERSION_STATUS } from './documents.constants.js';
 import { redisConnection } from './redis-connection.js';
 
 type WorkerActivity = 'busy' | 'idle';
@@ -233,7 +234,7 @@ export class WorkerMonitoringService implements OnModuleDestroy {
   async listJobs(tenantId: string, page = 1, limit = 25, status?: string) {
     const safePage = Math.max(1, Math.floor(page));
     const safeLimit = Math.min(100, Math.max(1, Math.floor(limit)));
-    const versionStatuses = status === 'processing' ? ['processing', 'reindexing'] : status ? [status] : [];
+    const versionStatuses = status === APP_DOCUMENT_STATUS.PROCESSING ? [...ACTIVE_VERSION_STATUSES.slice(1)] : status ? [status] : [];
     const where = {
       tenantId,
       ...(status
@@ -294,7 +295,7 @@ export class WorkerMonitoringService implements OnModuleDestroy {
                 versionNumber: version.versionNumber,
                 indexedChunkCount: version.indexedChunkCount,
                 indexGeneration: version.indexGeneration,
-                status: version.status === 'reindexing' ? 'processing' : version.status,
+                status: version.status === APP_DOCUMENT_VERSION_STATUS.REINDEXING ? APP_DOCUMENT_STATUS.PROCESSING : version.status,
               }
             : {}),
         };

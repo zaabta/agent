@@ -3,6 +3,7 @@ import axios, { AxiosError, AxiosHeaders } from "axios";
 import { ApiError, api, http } from "../client";
 import { normalizeApiError } from "../errors";
 import { session } from "../../auth/session";
+import { APP_DOCUMENT_STATUS, APP_DOCUMENT_VERSION_STATUS } from "../../../features/documents/documents.constants";
 
 const originalAdapter = http.defaults.adapter;
 const originalGlobalAdapter = axios.defaults.adapter;
@@ -212,7 +213,7 @@ describe("SitePilot backend API contract", () => {
               totalPages: 2,
               hasNextPage: false,
               hasPreviousPage: true,
-              filters: { search: "budget", status: "ready", fileType: "pdf" },
+              filters: { search: "budget", status: APP_DOCUMENT_STATUS.READY, fileType: "pdf" },
             },
           };
       return { data, status: 200, statusText: "OK", headers: {}, config };
@@ -220,7 +221,7 @@ describe("SitePilot backend API contract", () => {
     await api.conversations(id);
     await api.documents(2, undefined, {
       search: "budget",
-      status: "ready",
+      status: APP_DOCUMENT_STATUS.READY,
       fileType: "pdf",
     });
     expect(requests).toEqual([
@@ -231,7 +232,7 @@ describe("SitePilot backend API contract", () => {
           page: 2,
           limit: 20,
           search: "budget",
-          status: "ready",
+          status: APP_DOCUMENT_STATUS.READY,
           fileType: "pdf",
         },
       },
@@ -652,7 +653,7 @@ describe("SitePilot backend API contract", () => {
       mimeType: "text/markdown",
       uploadedAt: now,
       uploadedBy: null,
-      status: "ready",
+      status: APP_DOCUMENT_VERSION_STATUS.READY,
       indexedChunkCount: 3,
       chunkingStrategy: "markdown",
       chunkerVersion: "1",
@@ -711,7 +712,7 @@ describe("SitePilot backend API contract", () => {
     expect((await api.document(id)).fileName).toBe("evidence.md");
     expect((await api.documentVersions(id)).versions[0]).toMatchObject({
       versionNumber: 1,
-      status: "ready",
+      status: APP_DOCUMENT_VERSION_STATUS.READY,
     });
     expect((await api.documentVersion(id, version.id)).active).toBe(true);
     expect((await api.restoreDocumentVersion(id, version.id)).status).toBe(

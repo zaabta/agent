@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { PrismaClient } from '@prisma/client';
 import { config } from '../src/config.js';
 import { StructuredDataService } from '../src/documents/structured-data.service.js';
+import { APP_DOCUMENT_STATUS, TERMINAL_DOCUMENT_STATUSES } from '../src/documents/documents.constants.js';
 
 const baseUrl = `http://127.0.0.1:${config.port}`;
 const password = `S!tePilot-${randomUUID()}-secure`;
@@ -87,8 +88,8 @@ async function waitReady(accessToken: string, jobId: string, prisma: PrismaClien
       failureCode: job.failureCode,
       queueState: job.queueState,
     };
-    if (job.status === 'ready') return;
-    assert.ok(!['failed', 'cancelled'].includes(job.status), `job reached terminal state ${job.status}`);
+    if (job.status === APP_DOCUMENT_STATUS.READY) return;
+    assert.ok(!TERMINAL_DOCUMENT_STATUSES.slice(1).includes(job.status), `job reached terminal state ${job.status}`);
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
   const [version, document] = await Promise.all([
@@ -185,11 +186,11 @@ test(
       );
 
       const existingLegacy = await prisma.appDocumentVersion.findFirst({
-        where: { tenantId: workspaceId, status: 'ready', chunkingStrategy: 'legacy' },
+        where: { tenantId: workspaceId, status: APP_DOCUMENT_STATUS.READY, chunkingStrategy: 'legacy' },
         include: { document: { select: { id: true, filename: true, activeVersionId: true, status: true } } },
       });
       if (
-        existingLegacy?.document.status === 'ready' &&
+        existingLegacy?.document.status === APP_DOCUMENT_STATUS.READY &&
         existingLegacy.document.activeVersionId === existingLegacy.id
       ) {
         const legacySearch = await search(accountY.accessToken, existingLegacy.document.filename);

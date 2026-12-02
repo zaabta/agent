@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { config } from '../src/config.js';
+import { TERMINAL_DOCUMENT_STATUSES } from '../src/documents/documents.constants.js';
 
 const baseUrl = process.env.DOCUMENT_E2E_URL || `http://127.0.0.1:${config.port}`;
 const bearer = process.env.AGENT_E2E_BEARER;
@@ -22,7 +23,7 @@ async function sendText(path: string, name: string, content: string, extra?: Rec
   };
 }
 
-async function jobUntil(jobId: string, final = ['ready', 'failed', 'cancelled'], timeoutMs = 120000) {
+async function jobUntil(jobId: string, final: readonly string[] = TERMINAL_DOCUMENT_STATUSES, timeoutMs = 120000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const response = await fetch(`${baseUrl}/api/jobs/${jobId}`, { headers });

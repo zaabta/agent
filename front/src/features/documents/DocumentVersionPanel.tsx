@@ -16,10 +16,9 @@ import {
 } from "../../lib/api/client";
 import { privacyLocale } from "../privacy/privacy.i18n";
 import { documentText } from "./documents.i18n";
+import { ACTIVE_VERSION_STATUSES, APP_DOCUMENT_STATUS, FAILED_OR_CANCELLED_DOCUMENT_STATUSES, REINDEXABLE_VERSION_STATUSES, RETRYABLE_VERSION_STATUSES, TERMINAL_DOCUMENT_JOB_STATUSES } from "./documents.constants";
 
 const fileAccept = ".md,.txt,.docx,.pdf,.xlsx,.xls,.csv";
-const activeJobs = ["queued", "processing", "reindexing"];
-const retryableVersions = ["ready", "failed", "cancelled"];
 
 function errorText(error: unknown) {
   return error instanceof ApiError
@@ -65,18 +64,14 @@ export function DocumentVersionPanel({
     queryFn: ({ signal }) => api.job(trackedJobId, signal),
     enabled: !!trackedJobId,
     refetchInterval: (query) =>
-      ["ready", "completed", "failed", "cancelled"].includes(
-        query.state.data?.status ?? "",
-      )
+      TERMINAL_DOCUMENT_JOB_STATUSES.includes(query.state.data?.status ?? "")
         ? false
         : 1500,
   });
   useEffect(() => {
     if (
       trackedJob.data &&
-      ["ready", "completed", "failed", "cancelled"].includes(
-        trackedJob.data.status,
-      )
+      TERMINAL_DOCUMENT_JOB_STATUSES.includes(trackedJob.data.status)
     )
       void Promise.all([
         queryClient.invalidateQueries({
@@ -149,7 +144,7 @@ export function DocumentVersionPanel({
             : await api.cancelDocumentVersionJob(document.id, version.id);
       setTrackedJobId(result.jobId ?? "");
       await finishMutation(
-        `${action === "restore" ? t.restore : action === "reindex" ? (version.status === "failed" || version.status === "cancelled" ? t.retry : t.reindex) : t.cancel} · ${result.status}`,
+        `${action === "restore" ? t.restore : action === "reindex" ? (RETRYABLE_VERSION_STATUSES.some((status) => status === version.status) ? t.retry : t.reindex) : t.cancel} · ${result.status}`,
       );
     } catch (cause) {
       setError(errorText(cause));
@@ -238,7 +233,7 @@ export function DocumentVersionPanel({
                       <RotateCcw size={12} /> {t.restore}
                     </button>
                   )}
-                  {retryableVersions.includes(version.status) && version.contentAvailable !== false && (
+                  {REINDEXABLE_VERSION_STATUSES.some((status) => status === version.status) && version.contentAvailable !== false && (
                     <button
                       type="button"
                       className="version-action"
@@ -246,10 +241,10 @@ export function DocumentVersionPanel({
                       onClick={() => void runAction("reindex", version)}
                     >
                       <FileClock size={12} />
-                      {version.status === "failed" || version.status === "cancelled" ? t.retry : t.reindex}
+                      {RETRYABLE_VERSION_STATUSES.some((status) => status === version.status) ? t.retry : t.reindex}
                     </button>
                   )}
-                  {activeJobs.includes(version.status) && (
+                  {ACTIVE_VERSION_STATUSES.some((status) => status === version.status) && (
                     <button
                       type="button"
                       className="version-action danger"
@@ -296,11 +291,11 @@ export function DocumentVersionPanel({
       )}
       {trackedJob.data && (
         <div
-          className={`version-job-progress ${["failed", "cancelled"].includes(trackedJob.data.status) ? "version-error" : ""}`}
+          className={`version-job-progress ${FAILED_OR_CANCELLED_DOCUMENT_STATUSES.includes(trackedJob.data.status) ? "version-error" : ""}`}
           role="status"
         >
           <span>
-            {trackedJob.data.status === "ready" ||
+            {trackedJob.data.status === APP_DOCUMENT_STATUS.READY ||
             trackedJob.data.status === "completed"
               ? "Version indexed"
               : `${trackedJob.data.status} · ${trackedJob.data.progressDetails?.stage ?? trackedJob.data.stage ?? "queued"}`}

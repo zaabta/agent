@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { subscribeJobEvents } from "../job-events";
 import { session } from "../../auth/session";
 import { http } from "../../api/client";
+import { APP_DOCUMENT_STATUS } from "../../../features/documents/documents.constants";
 const adapter = http.defaults.adapter;
 afterEach(() => {
   http.defaults.adapter = adapter;
@@ -86,8 +87,8 @@ describe("backend job SSE replay", () => {
               }) +
               frame("e8394dd6-cf70-437a-a813-09a3dc277dd0", "completed", {
                 ...snapshot,
-                status: "ready",
-                stage: "ready",
+                status: APP_DOCUMENT_STATUS.READY,
+                stage: APP_DOCUMENT_STATUS.READY,
               });
         return new Response(
           new ReadableStream({
@@ -106,7 +107,7 @@ describe("backend job SSE replay", () => {
       (event) => updates.push(event.status),
       () => {},
     );
-    await vi.waitFor(() => expect(updates).toEqual(["processing", "ready"]));
+    await vi.waitFor(() => expect(updates).toEqual(["processing", APP_DOCUMENT_STATUS.READY]));
     expect(headers[0]?.get("Authorization")).toBe("Bearer ephemeral");
     expect(headers[0]?.get("Last-Event-ID")).toBe(cursor);
     close();

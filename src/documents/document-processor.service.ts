@@ -14,6 +14,7 @@ import type { ParseProgressEvent } from './parse-progress.js';
 import { runWithUsageContext } from '../llm-admin/usage-recorder.js';
 import { DOCUMENT_EXTRACTION_DEFAULTS, parseOcrConfiguration } from './extraction-config.js';
 import { cleanupPendingDocumentRemoval } from './document-lifecycle-cleanup.js';
+import { APP_DOCUMENT_STATUS, APP_DOCUMENT_VERSION_STATUS, DOCUMENT_PROGRESS_STATUS } from './documents.constants.js';
 
 function isTransientFailure(error: unknown): boolean {
   if (error instanceof HttpException || error instanceof UnrecoverableError) return false;
@@ -140,8 +141,8 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
         select: { deleteRequested: true, jobId: true },
       });
       await this.prisma.documentProgressEvent.updateMany({
-        where: { documentId: data.documentId, tenantId: data.tenantId, jobId: job.id!, status: 'running' },
-        data: { status: 'cancelled', finishedAt: new Date() },
+        where: { documentId: data.documentId, tenantId: data.tenantId, jobId: job.id!, status: DOCUMENT_PROGRESS_STATUS.RUNNING },
+        data: { status: DOCUMENT_PROGRESS_STATUS.CANCELLED, finishedAt: new Date() },
       });
       if (state?.deleteRequested) {
         await cleanupPendingDocumentRemoval(this.prisma, this.typegraph, this.storage, data.documentId, data.tenantId, data.userId);
@@ -156,7 +157,7 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
         if (!versionState || versionState.jobId !== job.id) return;
         await this.prisma.appDocumentVersion.updateMany({
           where: { id: data.versionId, tenantId: data.tenantId, jobId: job.id },
-          data: { status: 'cancelled', publishRequested: false },
+          data: { status: APP_DOCUMENT_VERSION_STATUS.CANCELLED, publishRequested: false },
         });
         if (versionState)
           await this.typegraph
@@ -170,8 +171,8 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
         await this.prisma.appDocument.updateMany({
           where: { id: data.documentId, tenantId: data.tenantId, activeVersionId: null, jobId: job.id },
           data: {
-            status: 'cancelled',
-            stage: 'cancelled',
+            status: APP_DOCUMENT_STATUS.CANCELLED,
+            stage: APP_DOCUMENT_STATUS.CANCELLED,
             progress: null,
             completedAt: new Date(),
             storageKey: null,
@@ -181,8 +182,8 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
         await this.prisma.appDocument.updateMany({
           where: { id: data.documentId, tenantId: data.tenantId },
           data: {
-            status: 'cancelled',
-            stage: 'cancelled',
+            status: APP_DOCUMENT_STATUS.CANCELLED,
+            stage: APP_DOCUMENT_STATUS.CANCELLED,
             progress: null,
             completedAt: new Date(),
             storageKey: null,
@@ -197,7 +198,7 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
     };
     if (await cancelled()) {
       await markCancelled();
-      return { status: 'cancelled' };
+      return { status: APP_DOCUMENT_STATUS.CANCELLED };
     }
 
     await this.stage(job, 'verification', attempt);
@@ -211,7 +212,7 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
     await this.finishStage(job, 'verification', attempt);
     if (await cancelled()) {
       await markCancelled();
-      return { status: 'cancelled' };
+      return { status: APP_DOCUMENT_STATUS.CANCELLED };
     }
 
     await this.stage(job, 'parsing', attempt);
@@ -230,7 +231,7 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
             jobId: job.id!,
             attempt,
             stage: event.stage,
-            status: 'running',
+            status: DOCUMENT_PROGRESS_STATUS.RUNNING,
           },
           data: { completedUnits: event.completedUnits, totalUnits: event.totalUnits, unit: event.unit },
         });
@@ -284,7 +285,7 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
     } catch (error) {
       if (parseCancelled || (await cancelled())) {
         await markCancelled();
-        return { status: 'cancelled' };
+        return { status: APP_DOCUMENT_STATUS.CANCELLED };
       }
       throw error;
     } finally {
@@ -304,7 +305,7 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
     );
     if (await cancelled()) {
       await markCancelled();
-      return { status: 'cancelled' };
+      return { status: APP_DOCUMENT_STATUS.CANCELLED };
     }
 
     await this.stage(job, 'smart_chunking', attempt);
@@ -332,7 +333,7 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
       });
     if (await cancelled()) {
       await markCancelled();
-      return { status: 'cancelled' };
+      return { status: APP_DOCUMENT_STATUS.CANCELLED };
     }
 
     await this.stage(job, 'indexing', attempt);
@@ -381,9 +382,9 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
                   tenantId: data.tenantId,
                   jobId: job.id!,
                   attempt,
-                  status: 'running',
+                  status: DOCUMENT_PROGRESS_STATUS.RUNNING,
                 },
-                data: { status: 'completed', finishedAt: timestamp },
+                data: { status: DOCUMENT_PROGRESS_STATUS.COMPLETED, finishedAt: timestamp },
               }),
               this.prisma.appDocument.updateMany({
                 where: {
@@ -391,7 +392,7 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
                   tenantId: data.tenantId,
                   ...(data.versionId ? { activeVersionId: null, jobId: job.id } : {}),
                 },
-                data: { status: 'processing', stage: nextStage, progress: null },
+                data: { status: APP_DOCUMENT_STATUS.PROCESSING, stage: nextStage, progress: null },
               }),
               this.prisma.documentProgressEvent.create({
                 data: {
@@ -400,7 +401,7 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
                   jobId: job.id!,
                   attempt,
                   stage: nextStage,
-                  status: 'running',
+                  status: DOCUMENT_PROGRESS_STATUS.RUNNING,
                   startedAt: timestamp,
                   completedUnits: done,
                   totalUnits: total ?? null,
@@ -416,7 +417,7 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
                 jobId: job.id!,
                 attempt,
                 stage: nextStage,
-                status: 'running',
+                status: DOCUMENT_PROGRESS_STATUS.RUNNING,
               },
               data: { completedUnits: done, totalUnits: total ?? null, unit },
             });
@@ -485,7 +486,7 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
           await this.typegraph.deleteDocumentScope(data.documentId, undefined, data.tenantId, data.userId);
       }
       await markCancelled();
-      return { status: 'cancelled' };
+      return { status: APP_DOCUMENT_STATUS.CANCELLED };
     } finally {
       clearInterval(cancellationPoll);
     }
@@ -535,7 +536,7 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
       if (!data.versionId)
         await this.typegraph.deleteDocumentScope(data.documentId, undefined, data.tenantId, data.userId);
       await markCancelled();
-      return { status: 'cancelled' };
+      return { status: APP_DOCUMENT_STATUS.CANCELLED };
     }
     await this.stage(job, 'publication', attempt);
     const committedAt = new Date();
@@ -561,7 +562,7 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
               cancelRequested: false,
             },
             data: {
-              status: 'ready',
+              status: APP_DOCUMENT_VERSION_STATUS.READY,
               activeIndexGeneration: version?.indexGeneration ?? 1,
               publishRequested: false,
             },
@@ -586,7 +587,7 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
                 storageFolder: version!.storageFolder,
                 storageStatus: version!.storageStatus,
                 fileSize: version!.fileSize,
-                status: 'ready',
+                status: APP_DOCUMENT_STATUS.READY,
                 stage: 'completed',
                 progress: 100,
                 completedAt: committedAt,
@@ -612,7 +613,7 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
           const completed = await tx.appDocument.updateMany({
             where: { id: data.documentId, tenantId: data.tenantId, cancelRequested: false, deleteRequested: false, jobId: job.id },
             data: {
-              status: 'ready',
+              status: APP_DOCUMENT_STATUS.READY,
               stage: 'completed',
               progress: 100,
               completedAt: committedAt,
@@ -644,9 +645,9 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
               jobId: job.id!,
               attempt,
               stage: 'publication',
-              status: 'running',
+              status: DOCUMENT_PROGRESS_STATUS.RUNNING,
             },
-            data: { status: 'completed', finishedAt: committedAt },
+            data: { status: DOCUMENT_PROGRESS_STATUS.COMPLETED, finishedAt: committedAt },
           });
           await tx.documentProgressEvent.create({
             data: {
@@ -655,7 +656,7 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
               jobId: job.id!,
               attempt,
               stage: 'completed',
-              status: 'completed',
+              status: DOCUMENT_PROGRESS_STATUS.COMPLETED,
               startedAt: committedAt,
               finishedAt: committedAt,
             },
@@ -691,10 +692,10 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
     if (completedCount === 0) {
       if (!data.versionId) await this.typegraph.deleteDocument(data.documentId, data.tenantId, data.userId);
       await markCancelled();
-      return { status: 'cancelled' };
+      return { status: APP_DOCUMENT_STATUS.CANCELLED };
     }
     await job.updateProgress({ stage: 'completed', attempt, percent: 100, etaMs: null });
-    return { status: 'completed', indexedChunks: indexed.result.total };
+    return { status: DOCUMENT_PROGRESS_STATUS.COMPLETED, indexedChunks: indexed.result.total };
   }
 
   private async stage(job: Job<ProcessDocumentJob>, stage: string, attempt: number) {
@@ -707,7 +708,7 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
           jobId: job.id!,
           finishedAt: null,
         },
-        data: { status: 'completed', finishedAt: now },
+        data: { status: DOCUMENT_PROGRESS_STATUS.COMPLETED, finishedAt: now },
       }),
       this.prisma.appDocument.updateMany({
         where: {
@@ -718,13 +719,13 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
           deleteRequested: false,
           ...(job.data.versionId ? { activeVersionId: null } : {}),
         },
-        data: { status: 'processing', stage, progress: null, retryCount: Math.max(0, attempt - 1) },
+        data: { status: APP_DOCUMENT_STATUS.PROCESSING, stage, progress: null, retryCount: Math.max(0, attempt - 1) },
       }),
       ...(job.data.versionId
         ? [
             this.prisma.appDocumentVersion.updateMany({
               where: { id: job.data.versionId, tenantId: job.data.tenantId, jobId: job.id, cancelRequested: false },
-              data: { status: 'processing' },
+              data: { status: APP_DOCUMENT_VERSION_STATUS.PROCESSING },
             }),
           ]
         : []),
@@ -735,7 +736,7 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
           jobId: job.id!,
           attempt,
           stage,
-          status: 'running',
+          status: DOCUMENT_PROGRESS_STATUS.RUNNING,
           startedAt: now,
         },
       }),
@@ -769,10 +770,10 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
         jobId: job.id!,
         attempt,
         stage,
-        status: 'running',
+        status: DOCUMENT_PROGRESS_STATUS.RUNNING,
       },
       data: {
-        status: 'completed',
+        status: DOCUMENT_PROGRESS_STATUS.COMPLETED,
         finishedAt: now,
         ...(completedUnits !== undefined ? { completedUnits } : {}),
         ...(totalUnits !== undefined ? { totalUnits } : {}),
@@ -804,9 +805,9 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
             documentId: job.data.documentId,
             tenantId: job.data.tenantId,
             jobId: job.id!,
-            status: 'running',
+            status: DOCUMENT_PROGRESS_STATUS.RUNNING,
           },
-          data: { status: 'cancelled', finishedAt: new Date() },
+          data: { status: DOCUMENT_PROGRESS_STATUS.CANCELLED, finishedAt: new Date() },
         })
         .catch(() => undefined);
       if (job.data.versionId) {
@@ -819,7 +820,7 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
         await this.prisma.appDocumentVersion
           .updateMany({
             where: { id: job.data.versionId, tenantId: job.data.tenantId, jobId: job.id },
-            data: { status: 'cancelled', publishRequested: false },
+            data: { status: APP_DOCUMENT_VERSION_STATUS.CANCELLED, publishRequested: false },
           })
           .catch(() => undefined);
         if (version)
@@ -840,8 +841,8 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
               jobId: job.id,
             },
             data: {
-              status: 'cancelled',
-              stage: 'cancelled',
+              status: APP_DOCUMENT_STATUS.CANCELLED,
+              stage: APP_DOCUMENT_STATUS.CANCELLED,
               progress: null,
               completedAt: new Date(),
               storageKey: null,
@@ -858,8 +859,8 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
           .updateMany({
             where: { id: job.data.documentId, tenantId: job.data.tenantId },
             data: {
-              status: 'cancelled',
-              stage: 'cancelled',
+              status: APP_DOCUMENT_STATUS.CANCELLED,
+              stage: APP_DOCUMENT_STATUS.CANCELLED,
               progress: null,
               completedAt: new Date(),
               storageKey: null,
@@ -877,9 +878,9 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
           tenantId: job.data.tenantId,
           jobId: job.id!,
           attempt: job.attemptsMade,
-          status: 'running',
+          status: DOCUMENT_PROGRESS_STATUS.RUNNING,
         },
-        data: { status: terminal ? 'failed' : 'retrying', finishedAt: new Date(), failureCode: code },
+        data: { status: terminal ? DOCUMENT_PROGRESS_STATUS.FAILED : DOCUMENT_PROGRESS_STATUS.RETRYING, finishedAt: new Date(), failureCode: code },
       })
       .catch(() => undefined);
     await this.prisma.appDocument
@@ -893,15 +894,15 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
           retryCount: job.attemptsMade,
           ...(terminal
             ? {
-                status: 'failed',
-                stage: 'failed',
+                status: APP_DOCUMENT_STATUS.FAILED,
+                stage: APP_DOCUMENT_STATUS.FAILED,
                 progress: null,
                 failureCode: code,
                 errorCode: code,
                 completedAt: new Date(),
                 storageKey: null,
               }
-            : { status: 'queued', stage: 'queued', progress: null, failureCode: code }),
+            : { status: APP_DOCUMENT_STATUS.QUEUED, stage: 'queued', progress: null, failureCode: code }),
         },
       })
       .catch((dbError) => this.logger.error(`Could not persist job failure state: ${String(dbError)}`));
@@ -909,7 +910,7 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
       await this.prisma.appDocumentVersion
         .updateMany({
           where: { id: job.data.versionId, tenantId: job.data.tenantId, jobId: job.id },
-          data: { status: terminal ? 'failed' : 'queued' },
+          data: { status: terminal ? APP_DOCUMENT_VERSION_STATUS.FAILED : APP_DOCUMENT_VERSION_STATUS.QUEUED },
         })
         .catch(() => undefined);
     if (terminal) {

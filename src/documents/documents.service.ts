@@ -14,6 +14,9 @@ import type { DocumentListQuery } from './document-list-query.js';
 import { safeDisplayName } from './display-name.js';
 import { PRIVACY_CLASSIFICATIONS, type PrivacyClassification } from '../privacy/privacy-policies.js';
 import { cleanupPendingDocumentRemoval } from './document-lifecycle-cleanup.js';
+import { ACTIVE_DOCUMENT_STATUSES, ACTIVE_VERSION_STATUSES, APP_DOCUMENT_STATUS, APP_DOCUMENT_VERSION_STATUS, DOCUMENT_PROGRESS_STATUS, REINDEXABLE_VERSION_STATUSES, RETRYABLE_VERSION_STATUSES, TERMINAL_DOCUMENT_STATUSES } from './documents.constants.js';
+
+const CLAIM_ROW_COUNT = { NONE: 0, ONE: 1 } as const;
 
 const MIME_BY_EXTENSION: Record<string, string[]> = {
   '.png': ['image/png', 'application/octet-stream'],
@@ -101,7 +104,7 @@ export class DocumentsService implements OnModuleInit {
     });
     for (const document of pending) {
       const versions = await this.prisma.appDocumentVersion.findMany({
-        where: { documentId: document.id, tenantId: document.tenantId, status: { in: ['queued', 'processing', 'reindexing'] } },
+        where: { documentId: document.id, tenantId: document.tenantId, status: { in: [...ACTIVE_VERSION_STATUSES] } },
         select: { jobId: true },
       });
       let active = false;
@@ -142,15 +145,15 @@ export class DocumentsService implements OnModuleInit {
     const statusPresentation =
       document.deleteRequested
         ? { label: 'Removing', detail: 'Removing this registration and its search index from ICN AI.', tone: 'info' as const }
-        : document.status === 'ready'
+        : document.status === APP_DOCUMENT_STATUS.READY
         ? {
             label: document.activeVersionId ? 'Indexed' : 'Ready',
             detail: document.activeVersionId ? 'Available in document search.' : 'Processing completed.',
             tone: 'success' as const,
           }
-        : document.status === 'queued'
+        : document.status === APP_DOCUMENT_STATUS.QUEUED
           ? { label: 'Queued', detail: 'Waiting for a document worker to start.', tone: 'info' as const }
-          : document.status === 'processing'
+          : document.status === APP_DOCUMENT_STATUS.PROCESSING
             ? {
                 label: 'Processing',
                 detail:
@@ -166,13 +169,13 @@ export class DocumentsService implements OnModuleInit {
                   )[document.stage ?? ''] ?? 'Preparing the document for search.',
                 tone: 'info' as const,
               }
-            : document.status === 'cancelled'
+          : document.status === APP_DOCUMENT_STATUS.CANCELLED
               ? {
                   label: 'Cancelled',
                   detail: 'Processing stopped. This file is not available in search.',
                   tone: 'neutral' as const,
                 }
-              : document.status === 'failed'
+              : document.status === APP_DOCUMENT_STATUS.FAILED
                 ? {
                     label: 'Failed',
                     detail: 'The file could not be indexed and is not available in search.',
@@ -359,7 +362,7 @@ export class DocumentsService implements OnModuleInit {
     // TypeGraph owns retrieval. Prisma is consulted only to avoid returning
     // results from a document whose application record is not yet published.
     const visible = await this.prisma.appDocument.findMany({
-      where: { tenantId, status: 'ready' },
+      where: { tenantId, status: APP_DOCUMENT_STATUS.READY },
       select: { id: true },
     });
     const visibleIds = new Set(visible.map((document) => document.id));
@@ -391,7 +394,7 @@ export class DocumentsService implements OnModuleInit {
         documentId,
         tenantId,
         ...(versionId ? { id: versionId } : {}),
-        status: 'queued',
+        status: APP_DOCUMENT_VERSION_STATUS.QUEUED,
         cancelRequested: false,
         document: { cancelRequested: false, deleteRequested: false },
       },
@@ -476,7 +479,7 @@ export class DocumentsService implements OnModuleInit {
       await this.storage.cleanupTemporaryUpload(file.filename);
       if (isDrawing(duplicateVersion.filename) !== isDrawing(filename))
         throw new BadRequestException('DUPLICATE_DRAWING_MODE_MISMATCH');
-      if (['failed', 'cancelled'].includes(duplicateVersion.status)) {
+      if (RETRYABLE_VERSION_STATUSES.includes(duplicateVersion.status)) {
         const retry = await this.reindexVersion(existingDocumentId!, duplicateVersion.id, tenantId, userId);
         return { document: await this.get(existingDocumentId!, tenantId), duplicate: true, version: { ...this.safeVersion(duplicateVersion), ...retry } };
       }
@@ -497,7 +500,7 @@ export class DocumentsService implements OnModuleInit {
       if (isDrawing(existing.filename) !== isDrawing(filename))
         throw new BadRequestException('DUPLICATE_DRAWING_MODE_MISMATCH');
       const failedVersion = await this.prisma.appDocumentVersion.findFirst({
-        where: { documentId: existing.id, checksum, status: { in: ['failed', 'cancelled'] } },
+        where: { documentId: existing.id, checksum, status: { in: [APP_DOCUMENT_VERSION_STATUS.FAILED, APP_DOCUMENT_VERSION_STATUS.CANCELLED] } },
       });
       if (failedVersion) {
         const retry = await this.reindexVersion(existing.id, failedVersion.id, tenantId, userId);
@@ -520,7 +523,7 @@ export class DocumentsService implements OnModuleInit {
         });
         if (indexedDocument?.deleteRequested)
           return { document: await this.get(existingVersion.documentId, tenantId), duplicate: true, version: this.safeVersion(existingVersion) };
-        if (['failed', 'cancelled'].includes(existingVersion.status)) {
+        if (RETRYABLE_VERSION_STATUSES.includes(existingVersion.status)) {
           const retry = await this.reindexVersion(existingVersion.documentId, existingVersion.id, tenantId, userId);
           return { document: await this.get(existingVersion.documentId, tenantId), duplicate: true, version: { ...this.safeVersion(existingVersion), ...retry } };
         }
@@ -573,7 +576,7 @@ export class DocumentsService implements OnModuleInit {
                   storageProvider: storedObject.storageProvider,
                   storageFolder: storedObject.folder,
                   storageStatus: 'AVAILABLE',
-                  status: 'queued',
+                  status: APP_DOCUMENT_STATUS.QUEUED,
                   stage: 'queued',
                   jobId,
                   fileSize: BigInt(file.size),
@@ -590,7 +593,7 @@ export class DocumentsService implements OnModuleInit {
                   ...(parent?.activeVersionId
                     ? {}
                     : {
-                        status: 'queued',
+                        status: APP_DOCUMENT_STATUS.QUEUED,
                         stage: 'queued',
                         filename,
                         fileType: extension.slice(1),
@@ -616,7 +619,7 @@ export class DocumentsService implements OnModuleInit {
             fileSize: BigInt(file.size),
             mimeType: file.mimetype,
             uploadedBy: userId,
-            status: 'queued',
+            status: APP_DOCUMENT_VERSION_STATUS.QUEUED,
             storageProvider: storedObject.storageProvider,
             storageFolder: storedObject.folder,
             storageStatus: 'AVAILABLE',
@@ -634,7 +637,7 @@ export class DocumentsService implements OnModuleInit {
             jobId,
             attempt: 0,
             stage: 'upload',
-            status: 'completed',
+            status: DOCUMENT_PROGRESS_STATUS.COMPLETED,
             startedAt: uploadReceivedAt,
             finishedAt: uploadReceivedAt,
             completedUnits: file.size,
@@ -649,7 +652,7 @@ export class DocumentsService implements OnModuleInit {
             jobId,
             attempt: 0,
             stage: 'validation',
-            status: 'completed',
+            status: DOCUMENT_PROGRESS_STATUS.COMPLETED,
             startedAt: validationStartedAt,
             finishedAt: validationFinishedAt,
           },
@@ -661,7 +664,7 @@ export class DocumentsService implements OnModuleInit {
             jobId,
             attempt: 0,
             stage: 'queued',
-            status: 'queued',
+            status: DOCUMENT_PROGRESS_STATUS.QUEUED,
             startedAt: validationFinishedAt,
           },
         }),
@@ -688,7 +691,7 @@ export class DocumentsService implements OnModuleInit {
     } catch (error) {
       if (existingDocumentId)
         await this.prisma.appDocumentVersion
-          .updateMany({ where: { id: versionId, tenantId }, data: { status: 'failed' } })
+          .updateMany({ where: { id: versionId, tenantId }, data: { status: APP_DOCUMENT_VERSION_STATUS.FAILED } })
           .catch(() => undefined);
       else
         await this.prisma.appDocument
@@ -729,7 +732,7 @@ export class DocumentsService implements OnModuleInit {
     return {
       document: await this.get(documentId, tenantId),
       duplicate: false,
-      version: { id: versionId, versionNumber, jobId, status: 'queued' },
+      version: { id: versionId, versionNumber, jobId, status: APP_DOCUMENT_VERSION_STATUS.QUEUED },
     };
   }
 
@@ -790,7 +793,7 @@ export class DocumentsService implements OnModuleInit {
       where: { id: versionId, documentId, tenantId },
     });
     if (!version) throw new NotFoundException('DOCUMENT_VERSION_NOT_FOUND');
-    if (!['ready', 'failed', 'cancelled'].includes(version.status))
+    if (!REINDEXABLE_VERSION_STATUSES.includes(version.status))
       throw new BadRequestException('VERSION_NOT_RETRIEVAL_READY');
     const document = await this.prisma.appDocument.findFirst({
       where: { id: documentId, tenantId },
@@ -812,7 +815,7 @@ export class DocumentsService implements OnModuleInit {
             filename: version.filename,
             fileType: version.filename.split('.').at(-1) || 'unknown',
             fileSize: version.fileSize,
-            status: 'ready',
+            status: APP_DOCUMENT_STATUS.READY,
             stage: 'completed',
             progress: 100,
             errorCode: null,
@@ -821,7 +824,7 @@ export class DocumentsService implements OnModuleInit {
         }),
         this.prisma.appDocumentVersion.updateMany({
           where: { id: version.id, documentId, tenantId },
-          data: { status: 'ready' },
+          data: { status: APP_DOCUMENT_VERSION_STATUS.READY },
         }),
       ]);
       return {
@@ -855,11 +858,11 @@ export class DocumentsService implements OnModuleInit {
       throw new BadRequestException('VERSION_CONTENT_UNAVAILABLE');
     }
     const documentBeforeAttempt = await this.prisma.appDocument.findFirst({
-      where: { id: documentId, tenantId, deleteRequested: false, status: { in: ['ready', 'failed', 'cancelled'] } },
+      where: { id: documentId, tenantId, deleteRequested: false, status: { in: [...TERMINAL_DOCUMENT_STATUSES] } },
       select: { status: true, stage: true, progress: true, jobId: true, completedAt: true, cancelRequested: true },
     });
     if (!documentBeforeAttempt) throw new NotFoundException('DOCUMENT_NOT_FOUND');
-    if (['queued', 'processing', 'reindexing'].includes(version.status))
+    if (ACTIVE_VERSION_STATUSES.includes(version.status))
       throw new BadRequestException('VERSION_JOB_ALREADY_ACTIVE');
     const jobId = randomUUID();
     const nextGeneration = version.indexGeneration + 1;
@@ -870,12 +873,12 @@ export class DocumentsService implements OnModuleInit {
             tenantId,
             deleteRequested: false,
             cancelRequested: documentBeforeAttempt.cancelRequested,
-            status: { in: ['ready', 'failed', 'cancelled'] },
+            status: { in: [...TERMINAL_DOCUMENT_STATUSES] },
           },
           data: {
             jobId,
             ...(version.activeIndexGeneration === null
-              ? { status: 'queued', stage: 'queued', progress: null }
+              ? { status: APP_DOCUMENT_STATUS.QUEUED, stage: 'queued', progress: null }
               : {}),
             errorCode: null,
             failureCode: null,
@@ -883,24 +886,26 @@ export class DocumentsService implements OnModuleInit {
             cancelRequested: false,
           },
         });
-        if (documentClaim.count !== 1) throw new BadRequestException('DOCUMENT_REMOVAL_PENDING');
+        if (documentClaim.count <= CLAIM_ROW_COUNT.NONE || documentClaim.count > CLAIM_ROW_COUNT.ONE)
+          throw new BadRequestException('DOCUMENT_REMOVAL_PENDING');
         const versionClaim = await tx.appDocumentVersion.updateMany({
           where: {
             id: version.id,
             documentId,
             tenantId,
-            status: { in: ['ready', 'failed', 'cancelled'] },
+            status: { in: [...REINDEXABLE_VERSION_STATUSES] },
             cancelRequested: version.cancelRequested,
           },
           data: {
-            status: version.activeIndexGeneration === null ? 'queued' : 'reindexing',
+            status: version.activeIndexGeneration === null ? APP_DOCUMENT_VERSION_STATUS.QUEUED : APP_DOCUMENT_VERSION_STATUS.REINDEXING,
             jobId,
             cancelRequested: false,
             publishRequested: publishAfter,
             indexGeneration: nextGeneration,
           },
         });
-        if (versionClaim.count !== 1) throw new BadRequestException('VERSION_JOB_ALREADY_ACTIVE');
+        if (versionClaim.count <= CLAIM_ROW_COUNT.NONE || versionClaim.count > CLAIM_ROW_COUNT.ONE)
+          throw new BadRequestException('VERSION_JOB_ALREADY_ACTIVE');
         await tx.documentProgressEvent.create({
           data: {
             documentId,
@@ -908,7 +913,7 @@ export class DocumentsService implements OnModuleInit {
             jobId,
             attempt: 0,
             stage: 'queued',
-            status: 'queued',
+            status: DOCUMENT_PROGRESS_STATUS.QUEUED,
             startedAt: new Date(),
           },
         });
@@ -931,7 +936,7 @@ export class DocumentsService implements OnModuleInit {
     } catch (error) {
       await this.prisma.appDocumentVersion.updateMany({
         where: { id: version.id, jobId, cancelRequested: false },
-        data: { status: version.activeIndexGeneration !== null ? 'ready' : 'failed', jobId: null, cancelRequested: false, publishRequested: false },
+        data: { status: version.activeIndexGeneration !== null ? APP_DOCUMENT_VERSION_STATUS.READY : APP_DOCUMENT_VERSION_STATUS.FAILED, jobId: null, cancelRequested: false, publishRequested: false },
       });
       await this.prisma.appDocument.updateMany({
         where: { id: documentId, tenantId, jobId, deleteRequested: false, cancelRequested: false },
@@ -946,12 +951,12 @@ export class DocumentsService implements OnModuleInit {
         },
       });
       await this.prisma.documentProgressEvent.updateMany({
-        where: { documentId, tenantId, jobId, status: 'queued' },
-        data: { status: 'failed', failureCode: 'DOCUMENT_JOB_ENQUEUE_FAILED', finishedAt: new Date() },
+        where: { documentId, tenantId, jobId, status: DOCUMENT_PROGRESS_STATUS.QUEUED },
+        data: { status: DOCUMENT_PROGRESS_STATUS.FAILED, failureCode: 'DOCUMENT_JOB_ENQUEUE_FAILED', finishedAt: new Date() },
       });
       throw error;
     }
-    return { documentId, versionId, jobId, indexGeneration: nextGeneration, status: 'queued' };
+    return { documentId, versionId, jobId, indexGeneration: nextGeneration, status: APP_DOCUMENT_VERSION_STATUS.QUEUED };
   }
 
   async cancelVersionJob(documentId: string, versionId: string, tenantId: string) {
@@ -959,7 +964,7 @@ export class DocumentsService implements OnModuleInit {
       where: { id: versionId, documentId, tenantId },
     });
     if (!version) throw new NotFoundException('DOCUMENT_VERSION_NOT_FOUND');
-    if (!version.jobId || !['queued', 'processing', 'reindexing'].includes(version.status))
+    if (!version.jobId || !ACTIVE_VERSION_STATUSES.includes(version.status))
       throw new BadRequestException('VERSION_JOB_NOT_ACTIVE');
     const job = await this.queue.queue.getJob(version.jobId);
     const state = await job?.getState();
@@ -967,18 +972,18 @@ export class DocumentsService implements OnModuleInit {
       await job.remove();
       await this.prisma.appDocumentVersion.updateMany({
         where: { id: version.id, jobId: version.jobId },
-        data: { status: version.activeIndexGeneration !== null ? 'ready' : 'cancelled', cancelRequested: true },
+        data: { status: version.activeIndexGeneration !== null ? APP_DOCUMENT_VERSION_STATUS.READY : APP_DOCUMENT_VERSION_STATUS.CANCELLED, cancelRequested: true },
       });
       await this.prisma.appDocument.updateMany({
         where: { id: documentId, tenantId, jobId: version.jobId, deleteRequested: false, cancelRequested: false },
         data: {
           ...(version.activeIndexGeneration === null
-            ? { status: 'cancelled', stage: 'cancelled', progress: null, completedAt: new Date() }
+            ? { status: APP_DOCUMENT_STATUS.CANCELLED, stage: APP_DOCUMENT_STATUS.CANCELLED, progress: null, completedAt: new Date() }
             : {}),
           jobId: null,
         },
       });
-      return { documentId, versionId, status: 'cancelled' };
+      return { documentId, versionId, status: APP_DOCUMENT_VERSION_STATUS.CANCELLED };
     }
     await this.prisma.appDocumentVersion.updateMany({
       where: { id: version.id, jobId: version.jobId },
@@ -1023,9 +1028,9 @@ export class DocumentsService implements OnModuleInit {
       where: { documentId: id, tenantId },
       select: { id: true, jobId: true, status: true, activeIndexGeneration: true },
     });
-    await this.prisma.appDocument.updateMany({ where: { id, tenantId }, data: { cancelRequested: true, deleteRequested: true, status: 'removing', stage: 'removing' } });
+    await this.prisma.appDocument.updateMany({ where: { id, tenantId }, data: { cancelRequested: true, deleteRequested: true, status: APP_DOCUMENT_STATUS.REMOVING, stage: APP_DOCUMENT_STATUS.REMOVING } });
     const activeVersionJobs = versions.filter(
-      (version) => version.jobId && ['queued', 'processing', 'reindexing'].includes(version.status),
+      (version) => version.jobId && ACTIVE_VERSION_STATUSES.includes(version.status),
     );
     let activeWorker = false;
     for (const version of activeVersionJobs) {
@@ -1037,7 +1042,7 @@ export class DocumentsService implements OnModuleInit {
       }
       if (queueJob && ['waiting', 'delayed', 'waiting-children'].includes(state || ''))
         await queueJob.remove();
-      await this.prisma.appDocumentVersion.updateMany({ where: { id: version.id, tenantId }, data: { status: 'cancelled', cancelRequested: true, publishRequested: false } });
+      await this.prisma.appDocumentVersion.updateMany({ where: { id: version.id, tenantId }, data: { status: APP_DOCUMENT_VERSION_STATUS.CANCELLED, cancelRequested: true, publishRequested: false } });
     }
     if (activeWorker) {
       await this.prisma.$transaction([
@@ -1046,13 +1051,13 @@ export class DocumentsService implements OnModuleInit {
           data: { cancelRequested: true, deleteRequested: true, stage: 'cancelling' },
         }),
         this.prisma.appDocumentVersion.updateMany({
-          where: { documentId: id, tenantId, status: { in: ['queued', 'processing', 'reindexing'] } },
+          where: { documentId: id, tenantId, status: { in: [...ACTIVE_VERSION_STATUSES] } },
           data: { cancelRequested: true },
         }),
       ]);
       return { id, status: 'cancelling' };
     }
-    if (doc.jobId && ['queued', 'processing'].includes(doc.status)) {
+    if (doc.jobId && ACTIVE_DOCUMENT_STATUSES.includes(doc.status)) {
       const queuedJob = await this.queue.queue.getJob(doc.jobId);
       const state = await queuedJob?.getState();
       if (queuedJob && (state === 'waiting' || state === 'delayed' || state === 'waiting-children'))

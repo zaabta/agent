@@ -5,6 +5,7 @@ import { Queue } from 'bullmq';
 import { PrismaClient } from '@prisma/client';
 import { config } from '../src/config.js';
 import { redisConnection } from '../src/documents/redis-connection.js';
+import { APP_DOCUMENT_STATUS, DOCUMENT_PROGRESS_STATUS, TERMINAL_DOCUMENT_STATUSES } from '../src/documents/documents.constants.js';
 
 const baseUrl = process.env.DOCUMENT_E2E_URL || `http://127.0.0.1:${config.port}`;
 const bearer = process.env.AGENT_E2E_BEARER;
@@ -87,7 +88,7 @@ test(
       assert.equal(queuedProgress.progressDetails.etaMs, null);
       assert.ok(
         queuedProgress.progressDetails.stages.some(
-          (event) => event.stage === 'cancelled' && event.status === 'cancelled',
+          (event) => event.stage === APP_DOCUMENT_STATUS.CANCELLED && event.status === DOCUMENT_PROGRESS_STATUS.CANCELLED,
         ),
       );
       console.log(`cancellation E2E: queued job ${queued.jobId} remains terminal`);
@@ -113,7 +114,7 @@ test(
       console.log('cancellation E2E: active fixture uploaded');
       await until(
         active.jobId,
-        (state) => state.stage === 'indexing' || ['ready', 'failed', 'cancelled'].includes(state.status),
+        (state) => state.stage === 'indexing' || TERMINAL_DOCUMENT_STATUSES.includes(state.status),
       );
       const before = await getJob(active.jobId);
       console.log(`cancellation E2E: job entered ${before.stage}/${before.status}`);

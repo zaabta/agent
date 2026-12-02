@@ -89,6 +89,7 @@ import { BrandLogo } from "./components/BrandLogo";
 import { DocumentVersionPanel } from "./features/documents/DocumentVersionPanel";
 import { DocumentFormatIcon } from "./features/documents/DocumentFormatIcon";
 import { documentText } from "./features/documents/documents.i18n";
+import { APP_DOCUMENT_STATUS, DOCUMENT_LIST_STATUSES } from "./features/documents/documents.constants";
 import { AgentCitations } from "./features/agent/AgentCitations";
 import { AgentAnswer, readableAgentText } from "./features/agent/AgentAnswer";
 import { UserManagement } from "./features/users/UserManagement";
@@ -808,9 +809,9 @@ function Overview() {
     .sort((a, b) => Date.parse(b.uploadedAt) - Date.parse(a.uploadedAt))
     .slice(0, 5);
   const ready = rows.filter(
-    (doc) => doc.status === "ready" || doc.status === "completed",
+    (doc) => doc.status === APP_DOCUMENT_STATUS.READY || doc.status === "completed",
   ).length;
-  const failed = rows.filter((doc) => doc.status === "failed").length;
+  const failed = rows.filter((doc) => doc.status === APP_DOCUMENT_STATUS.FAILED).length;
   const processing = rows.filter((doc) =>
     ["queued", "processing", "extracting", "embedding", "indexing"].includes(
       doc.status,
@@ -2847,11 +2848,9 @@ function DocumentLibrary() {
           }
         >
           <option value="">All statuses</option>
-          <option value="queued">Queued</option>
-          <option value="processing">Processing</option>
-          <option value="ready">Ready</option>
-          <option value="failed">Failed</option>
-          <option value="cancelled">Cancelled</option>
+          {DOCUMENT_LIST_STATUSES.map((status) => (
+            <option key={status} value={status}>{status[0]!.toUpperCase() + status.slice(1)}</option>
+          ))}
         </select>
         <select
           aria-label="Filter documents by type"
@@ -2930,11 +2929,11 @@ function DocumentLibrary() {
               <div className="library-list">
                 {documents.map((doc) => {
                   const status =
-                    doc.status === "removing"
+                    doc.status === APP_DOCUMENT_STATUS.REMOVING
                       ? documentText[privacyLocale()].removing
-                      : doc.status === "ready" || doc.status === "completed"
+                      : doc.status === APP_DOCUMENT_STATUS.READY || doc.status === "completed"
                       ? "Indexed"
-                      : doc.status === "failed"
+                      : doc.status === APP_DOCUMENT_STATUS.FAILED
                         ? "Failed"
                         : `Processing · ${doc.status.replaceAll("_", " ")}`;
                   return (
@@ -2954,13 +2953,13 @@ function DocumentLibrary() {
                                 : formatSize(doc.sizeBytes)}
                             </span>
                             <span
-                              className={`document-status ${doc.status === "ready" || doc.status === "completed" ? "success" : doc.status === "failed" || doc.status === "cancelled" ? "error" : "pending"}`}
+                              className={`document-status ${doc.status === APP_DOCUMENT_STATUS.READY || doc.status === "completed" ? "success" : doc.status === APP_DOCUMENT_STATUS.FAILED || doc.status === APP_DOCUMENT_STATUS.CANCELLED ? "error" : "pending"}`}
                             >
-                              {doc.status === "ready" ||
+                              {doc.status === APP_DOCUMENT_STATUS.READY ||
                               doc.status === "completed" ? (
                                 <CheckCircle2 size={12} />
-                              ) : doc.status === "failed" ||
-                                doc.status === "cancelled" ? (
+                              ) : doc.status === APP_DOCUMENT_STATUS.FAILED ||
+                                doc.status === APP_DOCUMENT_STATUS.CANCELLED ? (
                                 <X size={12} />
                               ) : (
                                 <LoaderCircle size={12} className="spin" />

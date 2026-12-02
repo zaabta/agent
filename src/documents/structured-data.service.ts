@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { StructuredSelection } from '../agent/conversation/structured-selection.js';
 import { config } from '../config.js';
+import { APP_DOCUMENT_STATUS } from './documents.constants.js';
 
 type CellFilter = {
   columnName: string;
@@ -99,7 +100,7 @@ export class StructuredDataService {
     const documents = await this.prisma.appDocument.findMany({
       where: {
         tenantId,
-        status: 'ready',
+        status: APP_DOCUMENT_STATUS.READY,
         activeVersionId: { not: null },
         ...(documentId ? { id: documentId } : {}),
       },
@@ -129,7 +130,7 @@ export class StructuredDataService {
         versionId: { in: activeVersionIds },
         ...(documentId ? { documentId } : {}),
         ...(sheetName ? { sheetName } : {}),
-        document: { tenantId, status: 'ready', fileType: { in: ['csv', 'xls', 'xlsx'] } },
+        document: { tenantId, status: APP_DOCUMENT_STATUS.READY, fileType: { in: ['csv', 'xls', 'xlsx'] } },
       },
       distinct: ['columnName'],
       select: { columnName: true },
@@ -187,7 +188,7 @@ export class StructuredDataService {
         tenantId,
         versionId: { in: activeVersionIds },
         ...(documentId ? { documentId } : {}),
-        document: { tenantId, status: 'ready', fileType: { in: ['csv', 'xls', 'xlsx'] } },
+        document: { tenantId, status: APP_DOCUMENT_STATUS.READY, fileType: { in: ['csv', 'xls', 'xlsx'] } },
       },
       distinct: ['documentId', 'sheetName', 'columnName'],
       select: {
@@ -255,7 +256,7 @@ export class StructuredDataService {
         SELECT DISTINCT c.document_id, c.version_id, c.tenant_id, c.sheet_name, c.row_number
         FROM app_document_cells c
         JOIN app_documents d ON d.id = c.document_id AND d.tenant_id = c.tenant_id
-        WHERE c.tenant_id = ${tenantId} AND c.version_id = d.active_version_id AND d.status = 'ready' AND d.file_type IN ('csv','xls','xlsx')
+        WHERE c.tenant_id = ${tenantId} AND c.version_id = d.active_version_id AND d.status = ${APP_DOCUMENT_STATUS.READY} AND d.file_type IN ('csv','xls','xlsx')
           ${documentClause} ${sheetClause} ${joinClauses(rowFilters)} ${this.selectionClause(filter.selection)}
           AND c.row_number > (
             SELECT MIN(h.row_number) FROM app_document_cells h
@@ -319,7 +320,7 @@ export class StructuredDataService {
     const rows = await this.prisma.$queryRaw<QueryRow[]>(Prisma.sql`
       SELECT c.document_id AS "documentId", c.version_id AS "versionId", d.filename, c.sheet_name AS "sheetName", c.row_number AS "rowNumber"
       FROM app_document_cells c JOIN app_documents d ON d.id = c.document_id AND d.tenant_id = c.tenant_id
-      WHERE c.tenant_id = ${tenantId} AND c.version_id = d.active_version_id AND d.status = 'ready' AND d.file_type IN ('csv','xls','xlsx')
+      WHERE c.tenant_id = ${tenantId} AND c.version_id = d.active_version_id AND d.status = ${APP_DOCUMENT_STATUS.READY} AND d.file_type IN ('csv','xls','xlsx')
         ${documentClause} ${sheetClause} ${joinClauses(clauses)}
         AND (d.file_type = 'csv' OR c.row_number > (SELECT MIN(h.row_number) FROM app_document_cells h WHERE h.tenant_id = c.tenant_id AND h.document_id = c.document_id AND h.version_id = c.version_id AND h.sheet_name = c.sheet_name))
       GROUP BY c.document_id, d.filename, c.sheet_name, c.row_number
@@ -398,7 +399,7 @@ export class StructuredDataService {
           ARRAY_AGG(DISTINCT c.row_number ORDER BY c.row_number) AS "rowNumbers"
         FROM app_document_cells c
         JOIN app_documents d ON d.id = c.document_id AND d.tenant_id = c.tenant_id
-        WHERE c.tenant_id = ${tenantId} AND c.version_id = d.active_version_id AND d.status = 'ready' AND d.file_type IN ('csv','xls','xlsx')
+        WHERE c.tenant_id = ${tenantId} AND c.version_id = d.active_version_id AND d.status = ${APP_DOCUMENT_STATUS.READY} AND d.file_type IN ('csv','xls','xlsx')
           ${documentClause} ${sheetClause} ${joinClauses(rowFilters)} ${this.selectionClause(filter.selection)} AND c.column_name = ${safeColumn} AND BTRIM(c.value) <> ''
           AND (d.file_type = 'csv' OR c.row_number > (SELECT MIN(h.row_number) FROM app_document_cells h WHERE h.tenant_id = c.tenant_id AND h.document_id = c.document_id AND h.version_id = c.version_id AND h.sheet_name = c.sheet_name))
         GROUP BY c.document_id, c.version_id, d.filename, c.sheet_name, LOWER(BTRIM(c.value))
@@ -474,7 +475,7 @@ export class StructuredDataService {
         COUNT(*) FILTER (WHERE BTRIM(c.value) ~ ${numberPattern})::int AS "numericCount",
         COUNT(*) FILTER (WHERE BTRIM(c.value) <> '' AND BTRIM(c.value) !~ ${numberPattern})::int AS "nonnumericCount"
       FROM app_document_cells c JOIN app_documents d ON d.id = c.document_id AND d.tenant_id = c.tenant_id
-      WHERE c.tenant_id = ${tenantId} AND c.version_id = d.active_version_id AND d.status = 'ready' AND d.file_type IN ('csv','xls','xlsx')
+      WHERE c.tenant_id = ${tenantId} AND c.version_id = d.active_version_id AND d.status = ${APP_DOCUMENT_STATUS.READY} AND d.file_type IN ('csv','xls','xlsx')
         ${documentClause} ${sheetClause} ${joinClauses(rowFilters)} ${this.selectionClause(filter.selection)} AND c.column_name = ${safeColumn}
         AND BTRIM(c.value) <> ''
         AND (d.file_type = 'csv' OR c.row_number > (SELECT MIN(h.row_number) FROM app_document_cells h WHERE h.tenant_id = c.tenant_id AND h.document_id = c.document_id AND h.version_id = c.version_id AND h.sheet_name = c.sheet_name))
@@ -484,7 +485,7 @@ export class StructuredDataService {
       SELECT c.document_id AS "documentId", c.version_id AS "versionId", d.filename, c.sheet_name AS "sheetName",
         ARRAY_AGG(DISTINCT c.row_number ORDER BY c.row_number) FILTER (WHERE BTRIM(c.value) ~ ${numberPattern}) AS "rowNumbers"
       FROM app_document_cells c JOIN app_documents d ON d.id = c.document_id AND d.tenant_id = c.tenant_id
-      WHERE c.tenant_id = ${tenantId} AND c.version_id = d.active_version_id AND d.status = 'ready' AND d.file_type IN ('csv','xls','xlsx')
+      WHERE c.tenant_id = ${tenantId} AND c.version_id = d.active_version_id AND d.status = ${APP_DOCUMENT_STATUS.READY} AND d.file_type IN ('csv','xls','xlsx')
         ${documentClause} ${sheetClause} ${joinClauses(rowFilters)} ${this.selectionClause(filter.selection)} AND c.column_name = ${safeColumn}
         AND (d.file_type = 'csv' OR c.row_number > (SELECT MIN(h.row_number) FROM app_document_cells h WHERE h.tenant_id = c.tenant_id AND h.document_id = c.document_id AND h.version_id = c.version_id AND h.sheet_name = c.sheet_name))
       GROUP BY c.document_id, c.version_id, d.filename, c.sheet_name
@@ -524,7 +525,7 @@ export class StructuredDataService {
         tenantId,
         versionId: { in: activeVersionIds },
         OR: candidates.map((value) => ({ value: { equals: value, mode: 'insensitive' as const } })),
-        document: { status: 'ready', tenantId },
+        document: { status: APP_DOCUMENT_STATUS.READY, tenantId },
       },
       include: { document: { select: { id: true, filename: true, activeVersionId: true } } },
       orderBy: [{ documentId: 'asc' }, { sheetName: 'asc' }, { rowNumber: 'asc' }],

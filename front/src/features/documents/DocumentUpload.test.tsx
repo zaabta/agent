@@ -9,6 +9,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, api, type CreatedJob } from "../../lib/api/client";
 import { DocumentUpload } from "./DocumentUpload";
+import { APP_DOCUMENT_STATUS } from "./documents.constants";
 
 vi.mock("../../lib/sse/job-events", () => ({
   subscribeJobEvents: () => () => undefined,
@@ -34,7 +35,7 @@ const jobIds = [
 const completedJob = (jobId: string) => ({
   jobId,
   documentId: jobId,
-  status: "ready" as const,
+  status: APP_DOCUMENT_STATUS.READY,
   progress: { processed: 1, total: 1, percent: 100 },
   createdAt: "2026-11-02T10:00:00.000Z",
   updatedAt: "2026-11-02T10:01:00.000Z",

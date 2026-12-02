@@ -11,6 +11,7 @@ import { TypegraphModule } from '../src/typegraph/typegraph.module.js';
 import { TypegraphService } from '../src/typegraph/typegraph.service.js';
 import { StructuredDataService } from '../src/documents/structured-data.service.js';
 import { config } from '../src/config.js';
+import { DOCUMENT_PROGRESS_STATUS, TERMINAL_DOCUMENT_STATUSES } from '../src/documents/documents.constants.js';
 
 const baseUrl = process.env.DOCUMENT_E2E_URL || `http://127.0.0.1:${config.port}`;
 const enabled = process.env.RUN_DOCUMENT_E2E === 'true' && process.env.CONFIRM_ISOLATED_E2E === 'true';
@@ -159,7 +160,7 @@ async function waitForJob(jobId: string, maxWaitMs = 300000) {
     const response = await fetch(`${baseUrl}/api/jobs/${jobId}`, { headers: authHeaders() });
     assert.equal(response.status, 200);
     last = (await response.json()) as Record<string, unknown>;
-    if (['ready', 'failed', 'cancelled'].includes(String(last.status))) return last;
+    if (TERMINAL_DOCUMENT_STATUSES.includes(String(last.status))) return last;
     await new Promise((resolve) => setTimeout(resolve, 400));
   }
   assert.fail(`Job ${jobId} did not finish: ${JSON.stringify(last)}`);
@@ -431,7 +432,7 @@ test(
       };
       assert.ok(
         failedProgress.stages.some(
-          (event) => event.stage === 'parsing' && event.status === 'failed' && event.attempt >= 1,
+          (event) => event.stage === 'parsing' && event.status === DOCUMENT_PROGRESS_STATUS.FAILED && event.attempt >= 1,
         ),
       );
       assert.ok(

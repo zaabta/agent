@@ -2,6 +2,7 @@ import { session } from "../auth/session";
 import { ApiError } from "../api/errors";
 import { jobEventSchema, type JobEventDto } from "../api/schemas";
 import { api, apiUrl, refreshSession } from "../api/client";
+import { APP_DOCUMENT_STATUS, TERMINAL_DOCUMENT_JOB_STATUSES } from "../../features/documents/documents.constants";
 
 export type JobEvent = JobEventDto;
 const retriesMax = 5;
@@ -50,8 +51,8 @@ export function subscribeJobEvents(
     }
     onEvent(item);
     if (
-      ["ready", "completed", "failed", "cancelled"].includes(item.status) ||
-      ["completed", "failed", "cancelled"].includes(eventName)
+      TERMINAL_DOCUMENT_JOB_STATUSES.includes(item.status) ||
+      TERMINAL_DOCUMENT_JOB_STATUSES.includes(eventName)
     )
       stop();
   };
@@ -102,9 +103,9 @@ export function subscribeJobEvents(
       if (!stopped) {
         const snapshot = await api.job(jobId, controller.signal);
         dispatch(
-          snapshot.status === "ready"
+          snapshot.status === APP_DOCUMENT_STATUS.READY
             ? "completed"
-            : snapshot.status === "failed"
+            : snapshot.status === APP_DOCUMENT_STATUS.FAILED
               ? "failed"
               : "status",
           undefined,

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { TypegraphService } from '../src/typegraph/typegraph.service.js';
+import { APP_DOCUMENT_STATUS, APP_DOCUMENT_VERSION_STATUS } from '../src/documents/documents.constants.js';
 
 const tenant = 'tenant-a';
 const documentId = 'doc-current';
@@ -179,7 +180,7 @@ test('completed legacy data recovers only when the unversioned index proves tena
     tenantId: tenant,
     filename,
     checksum,
-    status: 'ready',
+    status: APP_DOCUMENT_STATUS.READY,
     stage: 'completed',
     progress: 100,
     completedAt: new Date(),
@@ -256,7 +257,7 @@ test('legacy index entries with a wrong tenant or checksum are excluded before s
     tenantId: tenant,
     filename: 'guarded.txt',
     checksum: 'current-checksum',
-    status: 'ready',
+    status: APP_DOCUMENT_STATUS.READY,
     activeVersionId: versionId,
   };
   const version = {
@@ -316,7 +317,7 @@ test('version identity survives SDK metadata projection and publication restore 
     tenantId: tenant,
     filename: 'conflicting-values.pdf',
     checksum: 'current-checksum',
-    status: 'ready',
+    status: APP_DOCUMENT_STATUS.READY,
     activeVersionId,
   };
   const versions = [

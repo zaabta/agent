@@ -10,6 +10,7 @@ import { AgentId, typegraphInit, type QueryChunkResult, type typegraphInstance }
 import type { IndexProgressEvent } from '@typegraph-ai/sdk';
 import { Pool } from 'pg';
 import { config } from '../config.js';
+import { APP_DOCUMENT_STATUS, READY_OR_QUEUED_VERSION_STATUSES } from '../documents/documents.constants.js';
 import { EmbeddingsService } from './embeddings.service.js';
 import { typegraphConfig } from './typegraph.config.js';
 import { ollamaTypegraphLlm } from './ollama-llm.provider.js';
@@ -356,7 +357,7 @@ export class TypegraphService implements OnModuleInit, OnModuleDestroy {
 
   private async activeVersionScopes(tenantId: string) {
     const docs = await this.prisma.appDocument.findMany({
-      where: { tenantId, status: 'ready' },
+      where: { tenantId, status: APP_DOCUMENT_STATUS.READY },
       select: {
         id: true,
         tenantId: true,
@@ -450,7 +451,7 @@ export class TypegraphService implements OnModuleInit, OnModuleDestroy {
                 item.filename === doc.filename &&
                 item.checksum === doc.checksum &&
                 item.jobId === doc.jobId &&
-                ['queued', 'ready'].includes(item.status) &&
+                READY_OR_QUEUED_VERSION_STATUSES.includes(item.status) &&
                 (item.chunkingStrategy === null || item.chunkingStrategy === 'legacy'),
             );
         const recoveredLegacy = !doc.activeVersionId && Boolean(version);

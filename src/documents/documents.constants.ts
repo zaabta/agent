@@ -1,0 +1,67 @@
+export const APP_DOCUMENT_STATUS = {
+  QUEUED: 'queued',
+  PROCESSING: 'processing',
+  READY: 'ready',
+  FAILED: 'failed',
+  CANCELLED: 'cancelled',
+  REMOVING: 'removing',
+} as const;
+
+export const APP_DOCUMENT_VERSION_STATUS = {
+  QUEUED: 'queued',
+  PROCESSING: 'processing',
+  REINDEXING: 'reindexing',
+  READY: 'ready',
+  FAILED: 'failed',
+  CANCELLED: 'cancelled',
+} as const;
+
+export const DOCUMENT_PROGRESS_STATUS = {
+  QUEUED: 'queued',
+  RUNNING: 'running',
+  RETRYING: 'retrying',
+  COMPLETED: 'completed',
+  FAILED: 'failed',
+  CANCELLED: 'cancelled',
+} as const;
+
+export const DOCUMENT_LIST_STATUSES = [
+  APP_DOCUMENT_STATUS.QUEUED,
+  APP_DOCUMENT_STATUS.PROCESSING,
+  APP_DOCUMENT_STATUS.READY,
+  APP_DOCUMENT_STATUS.FAILED,
+  APP_DOCUMENT_STATUS.CANCELLED,
+] as const;
+
+export const REINDEXABLE_VERSION_STATUSES: readonly string[] = [
+  APP_DOCUMENT_VERSION_STATUS.READY,
+  APP_DOCUMENT_VERSION_STATUS.FAILED,
+  APP_DOCUMENT_VERSION_STATUS.CANCELLED,
+] as const;
+
+export const RETRYABLE_VERSION_STATUSES: readonly string[] = [
+  APP_DOCUMENT_VERSION_STATUS.FAILED,
+  APP_DOCUMENT_VERSION_STATUS.CANCELLED,
+] as const;
+
+export const ACTIVE_VERSION_STATUSES: readonly string[] = [
+  APP_DOCUMENT_VERSION_STATUS.QUEUED,
+  APP_DOCUMENT_VERSION_STATUS.PROCESSING,
+  APP_DOCUMENT_VERSION_STATUS.REINDEXING,
+] as const;
+
+export const ACTIVE_DOCUMENT_STATUSES: readonly string[] = [
+  APP_DOCUMENT_STATUS.QUEUED,
+  APP_DOCUMENT_STATUS.PROCESSING,
+] as const;
+
+export const TERMINAL_DOCUMENT_STATUSES: readonly string[] = [
+  APP_DOCUMENT_STATUS.READY,
+  APP_DOCUMENT_STATUS.FAILED,
+  APP_DOCUMENT_STATUS.CANCELLED,
+] as const;
+
+export const READY_OR_QUEUED_VERSION_STATUSES: readonly string[] = [
+  APP_DOCUMENT_VERSION_STATUS.QUEUED,
+  APP_DOCUMENT_VERSION_STATUS.READY,
+] as const;

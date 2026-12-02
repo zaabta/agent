@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { APP_DOCUMENT_STATUS_VALUES, APP_DOCUMENT_VERSION_STATUS_VALUES } from "../../features/documents/documents.constants";
 
 export const tenantRoleSchema = z.enum([
   "SUPER_ADMIN",
@@ -423,7 +424,7 @@ export const documentVersionSchema = z.object({
   mimeType: z.string(),
   uploadedAt: z.string(),
   uploadedBy: z.string().nullable(),
-  status: z.string(),
+  status: z.enum(APP_DOCUMENT_VERSION_STATUS_VALUES),
   indexedChunkCount: z.number(),
   chunkingStrategy: z.string().nullable(),
   chunkerVersion: z.string().nullable(),
@@ -730,7 +731,7 @@ export const documentSchema = z.object({
   sizeBytes: z.number().nullable(),
   uploadedAt: z.string(),
   uploadedBy: z.string(),
-  status: z.string(),
+  status: z.enum([...APP_DOCUMENT_STATUS_VALUES, "completed"]),
   active: z.boolean(),
   downloadAvailable: z.boolean(),
 });

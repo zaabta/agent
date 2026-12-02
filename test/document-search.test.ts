@@ -5,6 +5,7 @@ import type { PrismaService } from '../src/prisma/prisma.service.js';
 import type { TypegraphService } from '../src/typegraph/typegraph.service.js';
 import type { DocumentQueueService } from '../src/documents/document-queue.service.js';
 import type { DocumentStorageService } from '../src/documents/document-storage.service.js';
+import { APP_DOCUMENT_STATUS } from '../src/documents/documents.constants.js';
 
 test('direct document search returns TypeGraph ranked passages and filters to ready tenant documents', async () => {
   let searchArgs: unknown[] = [];
@@ -48,7 +49,7 @@ test('direct document search returns TypeGraph ranked passages and filters to re
   const prisma = {
     appDocument: {
       findMany: async ({ where }: { where: { tenantId: string; status: string } }) => {
-        assert.deepEqual(where, { tenantId: 'tenant-a', status: 'ready' });
+        assert.deepEqual(where, { tenantId: 'tenant-a', status: APP_DOCUMENT_STATUS.READY });
         return [{ id: 'ready' }];
       },
     },
