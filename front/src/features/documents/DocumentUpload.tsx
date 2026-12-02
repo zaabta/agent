@@ -56,6 +56,7 @@ type UploadRow = {
   file?: File;
   jobId?: string;
   documentId?: string;
+  versionId?: string;
   backendStatus?: string;
   failureCode?: string;
   transferPercent?: number | null;
@@ -76,6 +77,7 @@ function restoreJobs(tenantId: string, userId: string): UploadRow[] {
               typeof row === "object" &&
               typeof row.id === "string" &&
               typeof row.jobId === "string" &&
+              (row.versionId === undefined || typeof row.versionId === "string") &&
               typeof row.fileName === "string" &&
               typeof row.size === "number",
           )
@@ -217,12 +219,13 @@ export function DocumentUpload() {
     if (!auth.session) return;
     const resumable = rows
       .filter((row) => row.jobId)
-      .map(({ id, fileName, size, jobId, documentId, backendStatus }) => ({
+      .map(({ id, fileName, size, jobId, documentId, versionId, backendStatus }) => ({
         id,
         fileName,
         size,
         jobId,
         documentId,
+        versionId,
         backendStatus,
       }));
     sessionStorage.setItem(
@@ -319,6 +322,7 @@ export function DocumentUpload() {
       stage: DOCUMENT_UPLOAD_STAGE.PROCESSING,
       jobId: created.jobId,
       documentId: created.documentId,
+      versionId: created.versionId,
       backendStatus: created.status,
       transferPercent: created.progress.percent ?? 99,
       error: undefined,
@@ -362,23 +366,41 @@ export function DocumentUpload() {
   }
 
   async function retry(row: UploadRow) {
-    if (!row.file || uploading || !auth.session) return;
+    if (uploading || !auth.session) return;
     update(row.id, {
-      jobId: undefined,
       stage: DOCUMENT_UPLOAD_STAGE.READY,
       error: undefined,
       transferPercent: undefined,
     });
     setUploading(true);
-    update(row.id, { stage: DOCUMENT_UPLOAD_STAGE.UPLOADING, transferPercent: 0 });
     try {
-      const created = await api.upload(row.file, (percent) =>
-        update(row.id, { transferPercent: percent }),
-      );
-      acceptUpload(row.id, created);
-      await queryClient.invalidateQueries({
-        queryKey: ["jobs", created.jobId],
-      });
+      if (row.documentId && (row.versionId || row.jobId)) {
+        const versionId = row.versionId ?? (await api.documentVersions(row.documentId)).versions
+          .find((version) => version.jobId === row.jobId)?.id;
+        if (!versionId) throw new Error("The failed document version could not be found.");
+        update(row.id, { stage: DOCUMENT_UPLOAD_STAGE.PROCESSING });
+        const result = await api.reindexDocumentVersion(row.documentId, versionId);
+        if (!result.jobId) throw new Error("The reindex request did not return a job ID.");
+        update(row.id, {
+          stage: DOCUMENT_UPLOAD_STAGE.PROCESSING,
+          jobId: result.jobId,
+          versionId,
+          backendStatus: result.status,
+          error: undefined,
+          failureCode: undefined,
+        });
+        await queryClient.invalidateQueries({ queryKey: ["jobs", result.jobId] });
+      } else if (row.file) {
+        update(row.id, { jobId: undefined });
+        update(row.id, { stage: DOCUMENT_UPLOAD_STAGE.UPLOADING, transferPercent: 0 });
+        const created = await api.upload(row.file, (percent) =>
+          update(row.id, { transferPercent: percent }),
+        );
+        acceptUpload(row.id, created);
+        await queryClient.invalidateQueries({ queryKey: ["jobs", created.jobId] });
+      } else {
+        throw new Error("The original file is unavailable. Open the document version history to retry it.");
+      }
     } catch (error) {
       update(row.id, {
         stage: DOCUMENT_UPLOAD_STAGE.FAILED,
@@ -660,7 +682,7 @@ export function DocumentUpload() {
                       />
                     ) : row.stage === DOCUMENT_UPLOAD_STAGE.FAILED || row.stage === DOCUMENT_UPLOAD_STAGE.CANCELLED ? (
                       <div className="upload-row-actions">
-                        {row.file && canWriteDocuments && (
+                        {(row.file || (row.documentId && (row.versionId || row.jobId))) && canWriteDocuments && (
                           <button
                             type="button"
                             className="icon-button"

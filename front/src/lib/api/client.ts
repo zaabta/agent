@@ -213,6 +213,7 @@ function parseCreated(value: unknown): CreatedJob {
   return {
     jobId,
     documentId: d.id,
+    versionId: x.version?.id,
     status,
     duplicate: x.duplicate,
     filename: d.filename,
@@ -224,8 +225,8 @@ function parseCreated(value: unknown): CreatedJob {
       sizeBytes: d.fileSize,
       uploadedAt: d.createdAt,
       uploadedBy: "",
-      status,
-      active: status === "ready" || status === "completed",
+      status: d.status,
+      active: d.status === "ready" || d.status === "completed",
       downloadAvailable: d.downloadAvailable ?? false,
     },
   };
@@ -236,6 +237,7 @@ const uploadResponseSchema = z.object({
   duplicate: z.boolean(),
   version: z
     .object({
+      id: z.string().optional(),
       jobId: z.string().nullable().optional(),
       status: z.string().optional(),
     })

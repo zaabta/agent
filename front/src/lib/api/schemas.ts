@@ -401,7 +401,7 @@ export const documentSummarySchema = z.object({
   id: z.string(),
   filename: z.string(),
   fileType: z.string(),
-  status: z.string(),
+  status: z.enum([...APP_DOCUMENT_STATUS_VALUES, "completed"]),
   stage: z.string(),
   progress: z.number().nullable(),
   jobId: z.string().nullable(),
@@ -486,7 +486,7 @@ export const progressStageSchema = z.object({
 export const jobSnapshotSchema = z.object({
   jobId: z.string().nullable(),
   documentId: z.string(),
-  status: z.string(),
+  status: z.enum([...APP_DOCUMENT_STATUS_VALUES, "completed"]),
   stage: z.string(),
   progress: z.number().nullable(),
   progressDetails: z.object({
@@ -603,7 +603,7 @@ export const agentAnswerSchema = z.object({
 export const jobStatusSchema = z.object({
   id: z.string().optional(),
   jobId: z.string().nullable(),
-  status: z.string(),
+  status: z.enum([...APP_DOCUMENT_STATUS_VALUES, "completed"]),
   progress: z.object({
     processed: z.number(),
     total: z.number().nullable(),
@@ -619,6 +619,7 @@ export const jobStatusSchema = z.object({
 export const createdJobSchema = z.object({
   jobId: z.string(),
   documentId: z.string(),
+  versionId: z.string().optional(),
   status: z.string(),
   duplicate: z.boolean(),
   filename: z.string().optional(),
