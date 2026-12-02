@@ -51,6 +51,7 @@ import {
   llmRoleConfigurationsSchema,
   llmRuntimeSettingsSchema,
   privacyConfigurationSchema,
+  privacyDiagnosticsSchema,
   privacyDocumentClassificationSchema,
   privacyDocumentClassificationsSchema,
   llmUsageAnalyticsSchema,
@@ -78,6 +79,7 @@ export type Conversation = ConversationDto;
 export type SitePilotDocument = DocumentDto;
 export type PrivacyConfiguration = z.infer<typeof privacyConfigurationSchema>;
 export type PrivacyPolicy = PrivacyConfiguration["rules"][number];
+export type PrivacyDiagnostic = z.infer<typeof privacyDiagnosticsSchema>[number];
 export type PrivacyDocumentClassification = z.infer<typeof privacyDocumentClassificationSchema>;
 export type DocumentVersion = z.infer<typeof documentVersionSchema>;
 export type CustomTool = z.infer<typeof customToolSchema>;
@@ -661,6 +663,14 @@ export const api = {
       signal,
     });
     return privacyConfigurationSchema.parse(data);
+  },
+  async privacyDiagnostics(tenantId?: string, signal?: AbortSignal) {
+    requireBase();
+    const { data } = await http.get("/api/admin/llm/privacy/diagnostics", {
+      params: tenantId ? { tenantId } : {},
+      signal,
+    });
+    return privacyDiagnosticsSchema.parse(data);
   },
   async createPrivacyPolicy(
     policy: Omit<PrivacyPolicy, "id"> & { id?: string },

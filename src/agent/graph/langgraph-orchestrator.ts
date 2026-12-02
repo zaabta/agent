@@ -124,7 +124,7 @@ const GraphState = Annotation.Root({
   memories: Annotation<Array<{ category: string; content: string }>>,
   previousSelection: Annotation<StructuredSelection | undefined>,
   previousContext: Annotation<
-    | { summary?: string; entities?: string[]; sources?: Array<{ filename: string; sourceRef: string }> }
+    | { summary?: string; entities?: string[]; sources?: Array<{ documentId?: string; filename: string; sourceRef: string }> }
     | undefined
   >,
   principal: Annotation<AuthPrincipal>,
@@ -251,6 +251,7 @@ export function createLangGraphOrchestrator(deps: {
     }
   };
   const toolExecutor = async (state: typeof GraphState.State) => {
+    privacy.setExecutionStage('tool_execution');
     await state.progress?.('stage', {
       stage: 'tool_execution',
       status: 'in_progress',
@@ -274,6 +275,7 @@ export function createLangGraphOrchestrator(deps: {
       : [];
     let llmCalls = state.llmCalls;
     let recoveryUsed = false;
+    let documentRecoveryUsed = false;
     if (!selections.length && state.route === 'workspace' && plan.operation !== 'clarify' && !reusableToolResults.length) {
       const reevaluated = await planner({
         ...state,
@@ -286,6 +288,13 @@ export function createLangGraphOrchestrator(deps: {
       selections = plannedToolSelections(plan, state.message);
     }
     if (!selections.length) {
+      console.info(JSON.stringify({
+        event: 'agent_tool_execution_termination',
+        requestId: state.requestId,
+        route: state.route,
+        selectedToolIds: [],
+        terminationReason: plan.operation === 'clarify' ? 'planner_requested_clarification' : 'planner_selected_no_tool',
+      }));
       const pendingToolCall = state.pendingToolCall
         ? state.pendingToolCall.attempts >= 2
           ? null
@@ -305,18 +314,39 @@ export function createLangGraphOrchestrator(deps: {
     const sourceLimitations: string[] = [];
     let answerStrategy: string | undefined;
     let executionAttempts = 0;
-    for (const originalSelection of selections) {
+    const attemptedToolCalls = new Set<string>();
+    const callKey = (selection: { id: string; args: unknown }) => {
+      const args = selection.args && typeof selection.args === 'object' && !Array.isArray(selection.args)
+        ? Object.fromEntries(Object.entries(selection.args as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)))
+        : selection.args;
+      return `${selection.id}:${JSON.stringify(args)}`;
+    };
+    for (let selectionIndex = 0; selectionIndex < selections.length; selectionIndex++) {
+      const originalSelection = selections[selectionIndex]!;
       const selection = state.pendingToolCall?.toolId === originalSelection.id
         ? {
             ...originalSelection,
             args: { ...state.pendingToolCall.args, ...(originalSelection.args as Record<string, unknown> ?? {}) },
           }
         : originalSelection;
+      const invocationKey = callKey(selection);
+      if (attemptedToolCalls.has(invocationKey)) {
+        console.info(JSON.stringify({
+          event: 'agent_tool_execution_skipped',
+          requestId: state.requestId,
+          route: state.route,
+          selectedToolId: selection.id,
+          reason: 'identical_invocation_already_attempted',
+        }));
+        continue;
+      }
+      attemptedToolCalls.add(invocationKey);
       let result: Awaited<ReturnType<typeof toolRegistry.execute>>;
       executionAttempts++;
       try {
         result = await toolRegistry.execute(selection, {
           principal: state.principal,
+          route: state.route,
           signal: state.signal,
           requestId: state.requestId,
           invocationId: randomUUID(),
@@ -390,9 +420,113 @@ export function createLangGraphOrchestrator(deps: {
       }
       toolResults.push(result.result);
       toolsCalled.push(result.result.name);
+      const documentSearchData = result.result.kind === 'documents'
+        ? result.result.result as { hits?: unknown[]; diagnostics?: { candidateDocumentCount?: number }; documentLocations?: Array<{ documentId: string }> }
+        : undefined;
+      const noDocumentHitLimitation = 'The specifically requested file returned no relevant authorized evidence; do not substitute another source.';
+      if (documentSearchData?.hits?.length) {
+        for (let index = sourceLimitations.length - 1; index >= 0; index--)
+          if (sourceLimitations[index] === noDocumentHitLimitation) sourceLimitations.splice(index, 1);
+      }
       sourceLimitations.push(...(result.result.sourceLimitations ?? []));
       answerStrategy = selections.length === 1 ? result.answerStrategy : undefined;
+      const remainingAuthorizedStrategy = selections
+        .slice(selectionIndex + 1)
+        .some((item) => state.catalog.some((tool) => tool.id === item.id) && !attemptedToolCalls.has(callKey(item)));
+      const hasAuthorizedDocumentCandidates = (documentSearchData?.diagnostics?.candidateDocumentCount ?? 0) > 0;
+      const documentRecoveryEligible = selection.id === 'document_search' &&
+        !documentSearchData?.hits?.length &&
+        !documentRecoveryUsed &&
+        executionAttempts < 5 &&
+        !state.signal.aborted &&
+        hasAuthorizedDocumentCandidates &&
+        !remainingAuthorizedStrategy;
+      if (selection.id === 'document_search' && !documentSearchData?.hits?.length && !documentRecoveryEligible) {
+        console.info(JSON.stringify({
+          event: 'document_retrieval_recovery_skipped',
+          requestId: state.requestId,
+          route: state.route,
+          reason: !hasAuthorizedDocumentCandidates
+            ? 'no_active_authorized_candidates'
+            : remainingAuthorizedStrategy
+              ? 'another_authorized_strategy_remains'
+              : state.signal.aborted
+                ? 'request_cancelled_or_deadline_reached'
+                : executionAttempts >= 5
+                  ? 'execution_budget_exhausted'
+                  : 'recovery_already_attempted',
+          executionAttempts,
+          remainingAuthorizedStrategy,
+        }));
+      }
+      if (
+        selection.id === 'document_search' &&
+        !documentSearchData?.hits?.length &&
+        documentRecoveryEligible
+      ) {
+        documentRecoveryUsed = true;
+        const args = selection.args as Record<string, unknown>;
+        const hasResolvedDocument = (documentSearchData?.documentLocations?.length ?? 0) === 1;
+        const availableStrategies = [
+          'rephrase_hybrid_query',
+          ...(hasResolvedDocument && args.mode !== 'document' ? ['bounded_document_retrieval'] : []),
+        ];
+        const recovery = await planner({
+          ...state,
+          llmCalls,
+          recoveryContext: {
+            category: 'DOCUMENT_SEARCH_RETURNED_NO_HITS',
+            failedToolId: 'document_search',
+            retrySafe: true,
+            attemptedQuery: typeof args.query === 'string' ? args.query : state.message,
+            ...(typeof args.source === 'string' ? { source: args.source } : {}),
+            ...(typeof args.documentId === 'string' ? { documentId: args.documentId } : {}),
+            ...(args.mode === 'document' || args.mode === 'relevant' ? { mode: args.mode } : {}),
+            ...(Number.isInteger(args.offset) ? { offset: Number(args.offset) } : {}),
+            attemptedCalls: [...attemptedToolCalls].slice(-5),
+            availableStrategies,
+            remainingExecutionAttempts: Math.max(0, 5 - executionAttempts),
+          },
+        } as PlannerState);
+        llmCalls = recovery.llmCalls;
+        const next = plannedToolSelections(recovery.plan, state.message).find((item) => {
+          const nextArgs = item.args as Record<string, unknown>;
+          return item.id === 'document_search' &&
+            nextArgs.source === args.source &&
+            nextArgs.documentId === args.documentId &&
+            !attemptedToolCalls.has(callKey(item)) &&
+            availableStrategies.length > 0 &&
+            (nextArgs.query !== args.query || (nextArgs.mode === 'document' && args.mode !== 'document' && hasResolvedDocument)) &&
+            ((nextArgs.mode ?? 'relevant') === (args.mode ?? 'relevant') || (nextArgs.mode === 'document' && hasResolvedDocument));
+        });
+        const accepted = recovery.plan.recoveryAction === 'retry' && Boolean(next);
+        console.info(JSON.stringify({
+          event: 'document_retrieval_recovery',
+          requestId: state.requestId,
+          route: state.route,
+          category: 'DOCUMENT_SEARCH_RETURNED_NO_HITS',
+          action: recovery.plan.recoveryAction ?? 'stop',
+          selectedToolId: next?.id ?? null,
+          accepted,
+        }));
+        if (accepted && next) {
+          selections.push(next);
+          answerStrategy = undefined;
+        }
+        plan = recovery.plan;
+      }
     }
+    console.info(JSON.stringify({
+      event: 'agent_tool_execution_complete',
+      requestId: state.requestId,
+      route: state.route,
+      selectedToolIds: selections.map((item) => item.id),
+      executedToolIds: toolsCalled,
+      terminationReason: toolResults.length ? 'tools_executed' : 'no_tool_evidence',
+      documentHitCount: toolResults
+        .filter((result) => result.kind === 'documents')
+        .reduce((count, result) => count + (Array.isArray((result.result as any)?.hits) ? (result.result as any).hits.length : 0), 0),
+    }));
     return {
       toolResults,
       toolsCalled,
@@ -405,9 +539,22 @@ export function createLangGraphOrchestrator(deps: {
     };
   };
 
-  const { evidenceCollection, sourceResolution, evidenceValidation } = createEvidencePreparationNodes({ resolveDocumentClassifications: deps.resolveDocumentClassifications });
+  const { evidenceCollection: collectEvidence, sourceResolution, evidenceValidation } = createEvidencePreparationNodes({ resolveDocumentClassifications: deps.resolveDocumentClassifications });
+  const evidenceCollection = async (state: typeof GraphState.State) => {
+    privacy.setExecutionStage('evidence_collection');
+    const result = await collectEvidence(state);
+    const items = result.evidence.items;
+    privacy.recordEvidenceCounts({
+      total: items.length,
+      documents: items.filter((item) => item.type === 'document').length,
+      registeredTools: items.filter((item) => item.type === 'registered-tool').length,
+      structured: items.filter((item) => item.type === 'structured').length,
+    });
+    return result;
+  };
   const answerProvider = createAnswerProvider({ privacy, model: deps.models?.answer, onUsage: deps.onUsage });
   const finalization = async (state: typeof GraphState.State) => {
+    privacy.setExecutionStage('finalization');
     await state.progress?.('stage', {
       stage: 'finalization',
       status: 'in_progress',
@@ -507,12 +654,13 @@ export function createLangGraphOrchestrator(deps: {
       previousContext?: {
         summary?: string;
         entities?: string[];
-        sources?: Array<{ filename: string; sourceRef: string }>;
+        sources?: Array<{ documentId?: string; filename: string; sourceRef: string }>;
       };
       pendingToolCall?: PendingToolCall | null;
       toolEvidence?: CachedToolEvidence[];
     }): Promise<GraphResult> {
       const requestId = randomUUID();
+      privacy.setRequestId(requestId);
       try {
         const state = await graph.invoke({
           message: input.message,

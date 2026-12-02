@@ -8,6 +8,7 @@ import {
   FileSpreadsheet,
   FileText,
   LoaderCircle,
+  ScanText,
   RotateCcw,
   Upload,
   X,
@@ -37,6 +38,9 @@ const SUPPORTED_FORMATS = [
   ".xlsx",
   ".xls",
   ".csv",
+  ".png",
+  ".jpg",
+  ".jpeg",
 ] as const;
 const SUPPORTED_ACCEPT = {
   [XLSX_MIME]: [".xlsx"],
@@ -47,6 +51,8 @@ const SUPPORTED_ACCEPT = {
   "application/pdf": [".pdf"],
   "application/vnd.ms-excel": [".xls", ".csv"],
   "text/csv": [".csv"],
+  "image/png": [".png"],
+  "image/jpeg": [".jpg", ".jpeg"],
 };
 
 type UploadRow = {
@@ -100,6 +106,25 @@ function formatDuration(milliseconds: number) {
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.floor(seconds / 60);
   return `${minutes}m${seconds % 60 ? ` ${seconds % 60}s` : ""}`;
+}
+
+function readableStage(stage: string) {
+  const labels: Record<string, string> = {
+    queued: "Waiting to start",
+    downloading: "Preparing document",
+    page_inspection: "Checking document pages",
+    native_extraction: "Extracting document text",
+    pdf_rendering: "Preparing scanned pages",
+    hybrid_extraction: "Extracting text and checking scanned pages",
+    ocr_extraction: "Recognizing text from scanned pages",
+    extracting: "Extracting text",
+    chunking: "Organizing text for search",
+    embedding: "Preparing text for search",
+    indexing: "Adding to search index",
+    publishing: "Finishing document setup",
+    completed: "Ready",
+  };
+  return labels[stage] ?? stage.replace(/[_-]+/g, " ");
 }
 
 function displayError(error: unknown) {
@@ -467,7 +492,7 @@ export function DocumentUpload() {
               </p>
             </div>
             <span className="supported-badge">
-              <Check size={13} /> 7 formats supported
+              <Check size={13} /> 10 file types supported
             </span>
           </div>
           <div
@@ -497,8 +522,8 @@ export function DocumentUpload() {
               from your computer
             </p>
             <small>
-              .md · .txt · .docx · .pdf · .xlsx · .xls · .csv · Max 10 MiB per
-              file
+              .md · .txt · .docx · .pdf · .xlsx · .xls · .csv · .png · .jpg ·
+              .jpeg · Max 10 MiB per file
             </small>
           </div>
           {rejectionRows.map((item, index) => (
@@ -550,10 +575,6 @@ export function DocumentUpload() {
                   details?.remainingUnits != null
                     ? `${details.remainingUnits}${unit} remaining`
                     : "";
-                const rate =
-                  details?.unitsPerSecond != null
-                    ? `${details.unitsPerSecond.toFixed(1)}${unit}/s`
-                    : "";
                 const eta =
                   details?.etaMs != null
                     ? `~${formatDuration(details.etaMs)} left in this stage`
@@ -568,7 +589,7 @@ export function DocumentUpload() {
                         : row.stage === DOCUMENT_UPLOAD_STAGE.UPLOADING
                           ? "Uploading"
                           : row.stage === DOCUMENT_UPLOAD_STAGE.PROCESSING
-                            ? `Processing · ${stage}`
+                            ? `Processing · ${readableStage(stage)}`
                             : "Ready to upload";
                 return (
                   <article
@@ -623,16 +644,26 @@ export function DocumentUpload() {
                             Overall file progress · estimated
                             {overallDeterminate ? ` · ${overallProgress}%` : ""}
                           </small>
-                          <small>
-                            Current stage · {stage}
-                            {currentStageProgress != null
-                              ? ` · ${currentStageProgress}%`
-                              : ""}
-                            {unitProgress ? ` · ${unitProgress}` : ""}
-                            {remainingProgress ? ` · ${remainingProgress}` : ""}
-                            {rate ? ` · ${rate}` : ""}
-                            {eta ? ` · ${eta}` : ""}
-                          </small>
+                          {stage === "ocr_extraction" || stage === "hybrid_extraction" ? (
+                            <div className="ocr-progress-card">
+                              <span className="ocr-progress-icon"><ScanText size={16} /></span>
+                              <div className="ocr-progress-copy">
+                                <b>{stage === "ocr_extraction" ? "Recognizing scanned text" : "Extracting text from pages"}</b>
+                                <small>
+                                  {unitProgress || "Reading document pages to make their text searchable"}
+                                  {currentStageProgress != null ? ` · ${currentStageProgress}%` : ""}
+                                </small>
+                              </div>
+                            </div>
+                          ) : (
+                            <small className="upload-stage-label">
+                              {readableStage(stage)}
+                              {currentStageProgress != null ? ` · ${currentStageProgress}%` : ""}
+                              {unitProgress ? ` · ${unitProgress}` : ""}
+                              {remainingProgress ? ` · ${remainingProgress}` : ""}
+                              {eta ? ` · ${eta}` : ""}
+                            </small>
+                          )}
                         </>
                       )}
                       {row.stage === DOCUMENT_UPLOAD_STAGE.INDEXED && (
@@ -770,6 +801,8 @@ export function DocumentUpload() {
               ["Excel workbook", ".xlsx"],
               ["Excel 97–2003", ".xls"],
               ["CSV data", ".csv"],
+              ["PNG image", ".png"],
+              ["JPEG image", ".jpg / .jpeg"],
             ].map(([label, extension]) => {
               const Icon = [".xlsx", ".xls", ".csv"].includes(extension)
                 ? FileSpreadsheet
@@ -796,11 +829,12 @@ export function DocumentUpload() {
           </div>
           <div className="tip-card">
             <div className="tip-heading">
-              <CheckCircle2 size={15} /> Processing stages
+              <ScanText size={15} /> Text extraction
             </div>
             <p>
-              Upload transfer and backend ingestion have separate progress. A
-              file is marked Indexed only after the backend reports completion.
+              Text is prepared page by page so documents can be searched. Scanned
+              PDFs and images use OCR to recognize text; page progress appears
+              here while extraction is running.
             </p>
           </div>
         </aside>

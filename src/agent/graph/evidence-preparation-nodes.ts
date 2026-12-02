@@ -24,6 +24,24 @@ export type EvidencePreparationState = {
 
 export function createEvidencePreparationNodes(deps: { resolveDocumentClassifications?: (ids: string[], tenantId: string) => Promise<Map<string, string>> } = {}) {
   const evidenceCollection = async (state: EvidencePreparationState) => {
+    const documentHitCount = state.toolResults
+      .filter((result) => result.kind === 'documents')
+      .reduce((count, result) => count + (Array.isArray((result.result as any)?.hits) ? (result.result as any).hits.length : 0), 0);
+    const evidence = createEvidencePackage({
+      requestId: state.requestId,
+      scope: { tenantId: state.principal.tenantId, userId: state.principal.userId },
+      toolResults: state.toolResults,
+      history: state.history,
+    });
+    const acceptedDocumentEvidence = evidence.items.filter((item) => item.type === 'document').length;
+    console.info(JSON.stringify({
+      event: 'agent_evidence_collection',
+      requestId: state.requestId,
+      route: state.route,
+      retrievedDocumentHitCount: documentHitCount,
+      acceptedDocumentEvidenceCount: acceptedDocumentEvidence,
+      rejectedDocumentEvidenceCount: Math.max(0, documentHitCount - acceptedDocumentEvidence),
+    }));
     await state.progress?.('stage', {
       stage: 'tool_execution',
       status: 'completed',
@@ -35,12 +53,7 @@ export function createEvidencePreparationNodes(deps: { resolveDocumentClassifica
       message: 'Evidence collected',
     });
     return {
-      evidence: createEvidencePackage({
-        requestId: state.requestId,
-        scope: { tenantId: state.principal.tenantId, userId: state.principal.userId },
-        toolResults: state.toolResults,
-        history: state.history,
-      }),
+      evidence,
     };
   };
 
@@ -61,6 +74,7 @@ export function createEvidencePreparationNodes(deps: { resolveDocumentClassifica
   };
 
   const evidenceValidation = async (state: EvidencePreparationState) => {
+    const startedAt = performance.now();
     const prepared = validateEvidencePackage({
       evidence: state.evidence!,
       bindings: state.bindings,
@@ -68,6 +82,16 @@ export function createEvidencePreparationNodes(deps: { resolveDocumentClassifica
       userId: state.principal.userId,
       requireEvidence: state.route === 'workspace' && state.plan?.operation !== 'clarify',
     });
+    console.info(JSON.stringify({
+      event: 'agent_evidence_validation',
+      requestId: state.requestId,
+      route: state.route,
+      readiness: prepared.readiness,
+      acceptedEvidenceCount: prepared.readiness === 'authorized' ? state.evidence!.items.filter((item) => item.type !== 'conversation-context').length : 0,
+      rejectedEvidenceCount: prepared.readiness === 'invalid' ? state.evidence!.items.filter((item) => item.type !== 'conversation-context').length : 0,
+      rejectionReasons: prepared.issues,
+      durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+    }));
     if (prepared.readiness === 'invalid') throw new Error('EVIDENCE_PACKAGE_INVALID');
     await state.progress?.('stage', {
       stage: 'evidence_validation',

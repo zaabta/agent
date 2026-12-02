@@ -666,6 +666,29 @@ export class DocumentProcessorService implements OnModuleInit, OnModuleDestroy {
       },
       { isolationLevel: 'Serializable' },
     );
+    const extractionPages = parsed.extraction?.pages ?? [];
+    const extractionModes = extractionPages.reduce<Record<string, number>>((counts, page) => {
+      counts[page.mode] = (counts[page.mode] ?? 0) + 1;
+      return counts;
+    }, {});
+    this.logger.log(JSON.stringify({
+      event: 'document_index_publication_diagnostic',
+      documentId: data.documentId,
+      documentVersionId: data.versionId ?? null,
+      tenantId: data.tenantId,
+      documentStatus: completedCount ? APP_DOCUMENT_STATUS.READY : 'NOT_PUBLISHED',
+      activeIndexGeneration: data.versionId ? version?.indexGeneration ?? null : null,
+      extractedCharacterCount: parsed.text.length,
+      extractedPageCount: parsed.extraction?.pageCount ?? null,
+      extractionModes,
+      ocrAttemptedPageCount: extractionPages.filter((page) => page.ocrAttempted).length,
+      indexedChunkCount: chunks.length,
+      embeddingModel: `ollama/${config.embedModel}`,
+      embeddingDimensions: config.embedDimensions,
+      typegraphStatus: indexed.result.status,
+      typegraphIndexedCount: indexed.result.total,
+      published: completedCount > 0,
+    }));
     if (
       completedCount &&
       didPublishVersion &&

@@ -38,7 +38,7 @@ const inventory =
         ? (data.documents ?? [])
             .map(
               (document: any) =>
-                `${document.name ?? document.id ?? 'Untitled document'} (${document.type ?? 'Unknown type'})`,
+                `${document.name ?? document.id ?? 'Untitled document'} (${document.type ?? 'Unknown type'}; ${document.storageProvider ?? 'storage provider not recorded'} storage; folder ${document.storageFolder ?? 'not recorded'}; ICN AI collection ${document.icnCollectionId ?? 'not recorded'})`,
             )
             .join('\n') || emptyMessage
         : (data.datasets ?? [])

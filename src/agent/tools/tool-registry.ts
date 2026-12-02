@@ -6,6 +6,8 @@ import type { BackendTools } from './backend-tools.js';
 import type { StructuredSelection } from '../conversation/structured-selection.js';
 import { mergeRetrievalEvidence } from '../graph/retrieval-policy.js';
 import { jsonSchema, stripSecurityAnnotations } from './custom-http-tool.js';
+import { config } from '../../config.js';
+import { resolveProviderTrust } from '../../privacy/privacy-policies.js';
 
 export const rowFilterSchema = z.object({
   columnName: z.string().min(1).max(250),
@@ -17,6 +19,10 @@ export const builtinToolSchemas = {
   document_search: z.object({
     query: z.string().min(2).max(600),
     source: z.string().min(1).max(500).optional(),
+    documentId: z.string().uuid().optional(),
+    folder: z.string().min(1).max(500).optional(),
+    mode: z.enum(['relevant', 'document']).optional(),
+    offset: z.number().int().min(0).max(100000).optional(),
   }),
   list_documents: z.object({}),
   dataset_discovery: z.object({ documentId: z.string().uuid().optional() }),
@@ -52,6 +58,7 @@ export type CachedToolEvidence = {
 export type ToolEvidenceResult = { name: string; result: unknown; kind?: 'documents' | 'structured' | 'tool'; classification?: string; version?: number; sourceLimitations?: string[]; input?: unknown; inputSchema?: unknown; outputSchema?: unknown; invocationId?: string; capturedAt?: string };
 export type ToolExecutionContext = {
   principal: AuthPrincipal;
+  route?: 'workspace' | 'conversation';
   signal: AbortSignal;
   requestId: string;
   invocationId?: string;
@@ -101,7 +108,11 @@ export function plannedToolSelections(
       return [
         {
           id: 'document_search',
-          args: { query: step.query ?? message, ...(step.source ? { source: step.source } : {}) },
+          args: {
+            ...(step.args ?? {}),
+            query: step.query ?? message,
+            ...(step.source ? { source: step.source } : {}),
+          },
         },
       ];
     if (step.operation === 'registered_tool' && step.toolId)
@@ -126,54 +137,212 @@ export function createAgentToolRegistry(deps: {
   register({
     id: 'document_search',
     progressName: 'documentSearch',
-    description: 'Search authorized document content with existing RAG.',
+    description: 'Retrieve authorized indexed document passages by content, document ID, exact or partial filename, prior authorized document reference, or persisted storage folder. If a filename matches multiple active documents, ask which one. Use document mode for whole-document requests; it pages active chunks within the available context and reports measured coverage. Folder metadata comes from the stored document record; the TypeGraph collection is identified separately. A PDF narrative is document content; structured dataset tools are only for actual CSV/Excel rows and columns.',
     schema: builtinToolSchemas.document_search,
     authorize: (_args, context) => scoped(context),
-    execute: async ({ query, source }, context) => {
-      const result = await deps.typegraph.searchDocuments(
-        source ? `${query} ${source}` : query,
-        source ? 64 : 8,
-        context.principal.tenantId,
-        context.principal.userId,
-        context.signal,
-      );
-      if (source) {
-        const requested = source.trim().toLocaleLowerCase();
-        result.hits = result.hits.filter(
-          (hit) => hit.citation.filename.trim().toLocaleLowerCase() === requested,
-        );
+    execute: async ({ query, source, documentId, folder, mode = 'relevant', offset = 0 }, context) => {
+      const startedAt = performance.now();
+      const documentMode = mode === 'document';
+      const contextLimit = Math.max(1, Math.floor(Math.min(context.maxContextChars, config.answerMaxContextChars) * 0.6));
+      const emptyResult = () => ({
+        query,
+        hits: [] as Awaited<ReturnType<TypegraphService['searchDocuments']>>['hits'],
+        timing: { embeddingMs: 0, retrievalMs: 0, searchMs: 0 },
+        diagnostics: { candidateDocumentCount: 0, returnedChunkCount: 0, activeChunkCount: 0, belowThresholdChunkCount: 0, acceptedChunkCount: 0 },
+      });
+      const needDocumentResolution = Boolean(source || documentId || folder || documentMode);
+      const listed = needDocumentResolution
+        ? (await deps.typegraph.listDocuments(context.principal.tenantId, context.principal.userId)).documents
+        : [];
+      const normalize = (value: string) => value.normalize('NFC').toLocaleLowerCase();
+      const listedMetadata = needDocumentResolution
+        ? await deps.typegraph.getAuthorizedDocumentMetadata(listed.map((document) => document.id), context.principal.tenantId)
+        : [];
+      const metadataById = new Map(listedMetadata.map((item) => [item.documentId, item]));
+      const folderDocuments = folder
+        ? listed.filter((document) => normalize(metadataById.get(document.id)?.storageFolder ?? '').includes(normalize(folder)))
+        : listed;
+      if (folder && !folderDocuments.length) return { ...emptyResult(), resolution: { status: 'not_found' } };
+      let resolvedDocument = documentId ? folderDocuments.find((document) => document.id === documentId) : undefined;
+      if (documentId && !resolvedDocument) return { ...emptyResult(), resolution: { status: 'not_found' } };
+      if (!documentId && source) {
+        const requested = normalize(source.trim());
+        const exact = folderDocuments.filter((document) => normalize(document.name) === requested);
+        const matches = exact.length ? exact : folderDocuments.filter((document) => normalize(document.name).includes(requested));
+        if (matches.length > 1)
+          return { ...emptyResult(), resolution: { status: 'ambiguous', candidates: matches.slice(0, 8).map(({ id, name }) => ({ id, name, ...metadataById.get(id) })) } };
+        resolvedDocument = matches[0];
+        if (!resolvedDocument) return { ...emptyResult(), resolution: { status: 'not_found' } };
       }
-      result.hits = mergeRetrievalEvidence(
-        [result.hits],
-        8,
-        Math.max(2000, Math.min(18000, Math.round(context.maxContextChars * 0.6))),
-      );
-      return result;
+
+      const search = (searchQuery: string, ids?: string[], pageOffset = 0) =>
+        deps.typegraph.searchDocuments(
+          searchQuery,
+          documentMode ? 4 : source ? 64 : 8,
+          context.principal.tenantId,
+          context.principal.userId,
+          context.signal,
+          documentMode ? 0 : undefined,
+          pageOffset,
+          documentMode ? 32 : 8,
+          ids,
+        );
+      const allHits = new Map<string, Awaited<ReturnType<TypegraphService['searchDocuments']>>['hits'][number]>();
+      let candidateDocumentCount = 0;
+      let returnedChunkCount = 0;
+      let activeChunkCount = 0;
+      let belowThresholdChunkCount = 0;
+      let embeddingMs = 0;
+      let retrievalMs = 0;
+      let nextOffset = Math.max(0, offset);
+      let pagesProcessed = 0;
+      let result: ReturnType<typeof emptyResult> & {
+        documentLocations?: Awaited<ReturnType<TypegraphService['getAuthorizedDocumentMetadata']>>;
+        resolution?: { status: string; candidates?: Array<{ id: string; name: string }> };
+      } = emptyResult();
+
+      if (documentMode && !resolvedDocument) {
+        const discovery = await search(source ? `${query} ${source}` : query, folder ? folderDocuments.map((document) => document.id) : undefined);
+        result = discovery;
+        embeddingMs += discovery.timing.embeddingMs;
+        retrievalMs += discovery.timing.retrievalMs;
+        const discoveredIds = [...new Set(discovery.hits.map((hit) => hit.citation.documentId))];
+        if (discoveredIds.length > 1) {
+          const names = new Map(listed.map(({ id, name }) => [id, name]));
+          return { ...result, resolution: { status: 'ambiguous', candidates: discoveredIds.slice(0, 8).map((id) => ({ id, name: names.get(id) ?? id, ...metadataById.get(id) })) } };
+        }
+        if (discoveredIds.length === 1) resolvedDocument = folderDocuments.find((item) => item.id === discoveredIds[0]);
+        if (!resolvedDocument && folderDocuments.length === 1) resolvedDocument = folderDocuments[0];
+        if (!resolvedDocument) return { ...result, resolution: { status: 'not_found' } };
+      }
+
+      const metadata = resolvedDocument
+        ? (await deps.typegraph.getAuthorizedDocumentMetadata([resolvedDocument.id], context.principal.tenantId))[0]
+        : undefined;
+      const allowedIds = resolvedDocument ? [resolvedDocument.id] : folder ? folderDocuments.map((document) => document.id) : undefined;
+      const retrievalQuery = documentMode && resolvedDocument
+        ? resolvedDocument.name
+        : source ? `${query} ${source}` : query;
+      const maxPages = documentMode
+        ? Math.max(1, Math.min(32, Math.ceil(Math.max((metadata?.indexedChunkCount ?? 32) - offset, 1) / 32)))
+        : 1;
+
+      for (let page = 0; page < maxPages; page++) {
+        const pageResult = await search(retrievalQuery, allowedIds, nextOffset);
+        result = pageResult;
+        pagesProcessed++;
+        embeddingMs += pageResult.timing.embeddingMs;
+        retrievalMs += pageResult.timing.retrievalMs;
+        candidateDocumentCount = Math.max(candidateDocumentCount, pageResult.diagnostics.candidateDocumentCount);
+        returnedChunkCount += pageResult.diagnostics.returnedChunkCount;
+        activeChunkCount += pageResult.diagnostics.activeChunkCount;
+        belowThresholdChunkCount += pageResult.diagnostics.belowThresholdChunkCount;
+        let newHits = 0;
+        for (const hit of pageResult.hits) {
+          const key = `${hit.citation.documentId}:${hit.citation.documentVersionId ?? 'legacy'}:${hit.citation.chunkId ?? hit.citation.chunkIndex}`;
+          if (!allHits.has(key)) newHits++;
+          allHits.set(key, hit);
+        }
+        nextOffset += pageResult.diagnostics.returnedChunkCount;
+        const chars = [...allHits.values()].reduce((sum, hit) => sum + hit.content.length, 0);
+        if (!documentMode || pageResult.diagnostics.returnedChunkCount < 32 || newHits === 0 || chars >= contextLimit) break;
+      }
+
+      const orderedHits = [...allHits.values()].sort((a, b) => a.citation.chunkIndex - b.citation.chunkIndex);
+      const hits = mergeRetrievalEvidence([orderedHits], metadata?.indexedChunkCount ?? orderedHits.length, contextLimit)
+        .sort((a, b) => a.citation.chunkIndex - b.citation.chunkIndex);
+      const included = new Set(hits.map((hit) => hit.citation.chunkId ?? `${hit.citation.documentId}:${hit.citation.chunkIndex}`));
+      const expectedChunks = metadata?.indexedChunkCount ?? null;
+      const complete = documentMode && offset === 0 && expectedChunks !== null && included.size === expectedChunks && allHits.size === expectedChunks;
+      const coverage = documentMode
+        ? { offset, nextOffset, pageSize: 32, pagesProcessed, expectedChunks, returnedChunks: allHits.size, includedChunks: included.size, complete }
+        : undefined;
+      const documentIds = [...new Set([
+        ...hits.map((hit) => hit.citation.documentId),
+        ...(resolvedDocument ? [resolvedDocument.id] : folder ? folderDocuments.map((document) => document.id) : []),
+      ])];
+      const documentLocations = await deps.typegraph.getAuthorizedDocumentMetadata(documentIds, context.principal.tenantId);
+      result = {
+        ...result,
+        query,
+        hits,
+        timing: {
+          embeddingMs,
+          retrievalMs,
+          searchMs: Math.max(0, Math.round(performance.now() - startedAt)),
+        },
+        diagnostics: {
+          candidateDocumentCount,
+          returnedChunkCount,
+          activeChunkCount,
+          belowThresholdChunkCount,
+          acceptedChunkCount: hits.length,
+        },
+        documentLocations,
+      };
+      console.info(JSON.stringify({
+        event: 'document_retrieval_diagnostic',
+        requestId: context.requestId,
+        route: context.route ?? 'workspace',
+        selectedToolId: 'document_search',
+        retrievalMode: mode,
+        offset: coverage?.offset ?? 0,
+        candidateDocumentCount: result.diagnostics.candidateDocumentCount,
+        returnedChunkCount: result.diagnostics.returnedChunkCount,
+        activeChunkCount: result.diagnostics.activeChunkCount,
+        belowThresholdChunkCount: result.diagnostics.belowThresholdChunkCount,
+        acceptedChunkCount: result.hits.length,
+        includedChunkCount: coverage?.includedChunks ?? result.hits.length,
+        expectedChunkCount: coverage?.expectedChunks ?? null,
+        pageCount: coverage?.pagesProcessed ?? 1,
+        documents: [...new Map(result.hits.map((hit) => [hit.citation.documentId, {
+          documentId: hit.citation.documentId,
+          documentVersionId: hit.citation.documentVersionId ?? null,
+          indexGeneration: Number.isInteger(hit.metadata.indexGeneration) ? hit.metadata.indexGeneration : null,
+        }])).values()],
+        providerTrust: resolveProviderTrust('ollama', config.ollamaUrl),
+        durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+      }));
+      return { ...result, ...(coverage ? { coverage } : {}) };
     },
     evidence: (result: any, args: any) => ({
       name: 'documentSearch',
       kind: 'documents',
       result,
-      ...(args.source && result.hits.length === 0
-        ? { sourceLimitations: ['The specifically requested file returned no relevant authorized evidence; do not substitute another source.'] }
-        : {}),
+      ...(result.resolution?.status === 'not_found'
+        ? { sourceLimitations: ['No matching authorized active document was resolved; do not substitute an unrelated document.'] }
+        : args.mode === 'document' && !result.coverage?.complete
+          ? { sourceLimitations: [args.source
+            ? `Retrieved ${result.coverage?.includedChunks ?? 0} of ${result.coverage?.expectedChunks ?? 'an unknown number of'} indexed chunks into the answer context. The next bounded page starts at offset ${result.coverage?.nextOffset ?? 0}. Do not report a document-wide count or imply the summary covers the entire document.`
+            : 'Whole-document retrieval did not include all indexed chunks. Do not report document-wide counts or imply complete coverage.'] }
+          : {}),
     }),
   });
   register({
     id: 'list_documents',
-    description: 'List files only when the user requests workspace inventory.',
+    description: 'List authorized active indexed files for workspace inventory, document resolution, or stored-folder location. Results distinguish the ICN AI TypeGraph collection from the actual DTOS or LOCAL storage provider and persisted folder metadata.',
     schema: builtinToolSchemas.list_documents,
     answerStrategy: 'document-inventory',
     authorize: (_args, context) => scoped(context),
-    execute: (_args, context) =>
-      deps.typegraph.listDocuments(context.principal.tenantId, context.principal.userId),
+    execute: async (_args, context) => {
+      const listed = await deps.typegraph.listDocuments(context.principal.tenantId, context.principal.userId);
+      const metadata = await deps.typegraph.getAuthorizedDocumentMetadata(
+        listed.documents.map((document) => document.id),
+        context.principal.tenantId,
+      );
+      const byId = new Map(metadata.map((document) => [document.documentId, document]));
+      return {
+        ...listed,
+        documents: listed.documents.map((document) => ({ ...document, ...(byId.get(document.id) ?? {}) })),
+      };
+    },
     evidence: (result) => ({ name: 'listDocuments', kind: 'structured', result }),
   });
   if (deps.structuredData) {
     register({
       id: 'dataset_discovery',
       progressName: 'datasetDiscovery',
-      description: 'Discover authorized CSV/Excel datasets and actual columns.',
+      description: 'List authorized CSV/Excel datasets and their actual sheet columns only when the user asks which structured datasets are available. Do not use this to answer questions about prose, PDF contents, or personnel mentioned in documents.',
       schema: builtinToolSchemas.dataset_discovery,
       answerStrategy: 'dataset-inventory',
       authorize: (_args, context) => scoped(context),
@@ -195,7 +364,7 @@ export function createAgentToolRegistry(deps: {
     register({
       id: 'structured_data_analytics',
       progressName: 'structuredDataAnalytics',
-      description: 'Tenant scoped COUNT, SUM, AVG, MIN, MAX, GROUP_BY or DISTINCT over actual columns.',
+      description: 'Run tenant-scoped COUNT, SUM, AVG, MIN, MAX, GROUP_BY or DISTINCT over actual columns from registered CSV/Excel structured rows; use only when an authorized dataset and matching column exist.',
       schema: builtinToolSchemas.structured_data_analytics,
       authorize: (_args, context) => scoped(context),
       execute: async (args, context) =>
@@ -302,6 +471,18 @@ export function createAgentToolRegistry(deps: {
     const progressName = tool.progressName ?? tool.id;
     await context.progress?.('tool-start', { toolName: progressName });
     const result = await tool.execute(parsed.data, context);
+    const resolution = result && typeof result === 'object' ? (result as any).resolution : undefined;
+    if (resolution?.status === 'ambiguous' && Array.isArray(resolution.candidates)) {
+      const candidates = resolution.candidates
+        .filter((candidate: any) => typeof candidate?.name === 'string')
+        .slice(0, 8)
+        .map((candidate: any) => `${candidate.name} [document ID ${candidate.id}]${candidate.storageFolder ? ` (${candidate.storageProvider ?? 'storage'} folder: ${candidate.storageFolder})` : ''}`);
+      await context.progress?.('tool-finish', { toolName: progressName, status: 'clarification_required' });
+      return {
+        status: 'invalid' as const,
+        missingFields: [`Which document should I use? ${candidates.join('; ')}`],
+      };
+    }
     await context.progress?.('tool-finish', { toolName: progressName, status: 'completed' });
     return {
       status: 'executed' as const,

@@ -334,6 +334,26 @@ export const privacyConfigurationSchema = z.object({
     externalProviders: z.array(z.string()),
   }),
 });
+export const privacyDiagnosticSchema = z.object({
+  createdAt: z.string(),
+  requestId: z.string().nullable(),
+  executionStage: z.string(),
+  providerTrust: z.enum(["LOCAL", "EXTERNAL"]),
+  policyDecision: z.string(),
+  classifications: z.record(z.string(), z.number()),
+  evidenceCounts: z.object({
+    total: z.number(),
+    documents: z.number(),
+    registeredTools: z.number(),
+    structured: z.number(),
+  }),
+  maskedValueCount: z.number(),
+  restoredValueCount: z.number(),
+  redactedValueCount: z.number(),
+  blockedRequestCount: z.number(),
+  durationMs: z.number(),
+});
+export const privacyDiagnosticsSchema = z.array(privacyDiagnosticSchema);
 export const privacyDocumentClassificationSchema = z.object({
   id: z.string(),
   tenantId: z.string(),

@@ -6,6 +6,7 @@ import {
   Get,
   HttpException,
   Inject,
+  Logger,
   NotFoundException,
   Param,
   Patch,
@@ -32,6 +33,7 @@ import {
 import { InstallationOwnerOnly } from '../auth/installation-owner.decorator.js';
 import { safeAgentClientResponse, safeAgentErrorMessage, safeAgentFailure } from './graph/provider-errors.js';
 import { AgentRunCancelledError, AgentRunCapacityError } from './active-run-registry.js';
+import { randomUUID } from 'node:crypto';
 
 interface AgentBody {
   message?: string;
@@ -44,6 +46,7 @@ interface AgentBody {
 @ApiResponse({ status: 401, description: 'Valid access JWT required.' })
 @UseGuards(ApiAuthGuard)
 export class AgentController {
+  private readonly logger = new Logger(AgentController.name);
   constructor(@Inject(AgentService) private readonly agent: AgentService) {}
 
   @Post('ask')
@@ -95,6 +98,10 @@ export class AgentController {
   ): Promise<void> {
     const { message, conversationId } = this.validateBody(body, false);
     const controller = new AbortController();
+    const startedAt = performance.now();
+    const diagnosticId = randomUUID();
+    let runId: string | undefined;
+    let currentStage = 'request_setup';
 
     response.status(200);
     response.set({
@@ -111,6 +118,8 @@ export class AgentController {
     response.once('close', onDisconnect);
 
     const write = async (event: string, data: Record<string, unknown>, allowAborted = false) => {
+      if (event === 'status' && typeof data.runId === 'string') runId = data.runId;
+      if (event === 'stage' && typeof data.stage === 'string') currentStage = data.stage;
       if (response.destroyed || (controller.signal.aborted && !allowAborted)) return;
       const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
       if (!response.write(frame)) {
@@ -149,12 +158,22 @@ export class AgentController {
         }
         return;
       }
+      const failure = safeAgentFailure(error);
+      this.logger.error(JSON.stringify({
+        event: 'agent_sse_failure',
+        requestId: failure?.requestId ?? runId ?? diagnosticId,
+        runId: runId ?? null,
+        stage: currentStage,
+        failureCode: failure?.code ?? (error instanceof Error ? error.name : 'UNKNOWN_ERROR'),
+        classified: Boolean(failure),
+        clientDisconnected: controller.signal.reason?.message?.includes('CLIENT_DISCONNECTED') ?? false,
+        durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+      }));
       if (
         !response.destroyed &&
         !response.writableEnded &&
         !controller.signal.reason?.message?.includes('CLIENT_DISCONNECTED')
       ) {
-        const failure = safeAgentFailure(error);
         const modelFailure = error instanceof Error && error.message === 'MODEL_STREAM_FAILED';
         const capacity = error instanceof AgentRunCapacityError ? error : undefined;
         await write(
@@ -172,6 +191,7 @@ export class AgentController {
             ...(capacity ? { retryable: true, retryAfterMs: 1000 } : {}),
             ...(failure?.retryAfterMs !== undefined ? { retryAfterMs: failure.retryAfterMs } : {}),
             ...(failure?.requestId ? { requestId: failure.requestId } : {}),
+            ...(!failure?.requestId ? { requestId: runId ?? diagnosticId } : {}),
             ...(failure?.telemetry
               ? { telemetry: failure.telemetry }
               : failure
@@ -181,6 +201,10 @@ export class AgentController {
                         'INVALID_MODEL_OUTPUT',
                         'OUTPUT_TRUNCATED',
                         'TOOL_EXECUTION_FAILED',
+                        'PRIVACY_BLOCKED',
+                        'MASKING_FAILED',
+                        'INVALID_PRIVACY_REFERENCE',
+                        'EVIDENCE_VALIDATION_FAILED',
                       ].includes(failure.code)
                         ? 0
                         : 1,

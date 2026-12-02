@@ -34,7 +34,8 @@ export type AnswerProviderState = {
 
 async function generateUserFacingMessage(
   deps: {
-    privacy: Pick<PrivacyGateway, 'protectEvidence' | 'setDestination' | 'allowValues' | 'invoke'>;
+    privacy: Pick<PrivacyGateway, 'protectEvidence' | 'setDestination' | 'allowValues' | 'invoke'> &
+      Partial<Pick<PrivacyGateway, 'setExecutionStage'>>;
     model?: AnswerModel;
     onUsage?: (record: GraphUsage) => Promise<void> | void;
   },
@@ -82,11 +83,13 @@ async function generateUserFacingMessage(
 }
 
 export function createAnswerProvider(deps: {
-  privacy: Pick<PrivacyGateway, 'mask' | 'protectEvidence' | 'setDestination' | 'allowValues' | 'invoke'>;
+  privacy: Pick<PrivacyGateway, 'mask' | 'protectEvidence' | 'setDestination' | 'allowValues' | 'invoke'> &
+    Partial<Pick<PrivacyGateway, 'setExecutionStage'>>;
   model?: AnswerModel;
   onUsage?: (record: GraphUsage) => Promise<void> | void;
 }) {
   return async (state: AnswerProviderState) => {
+    deps.privacy.setExecutionStage?.('answer_provider');
     deps.privacy.setDestination(state.runtime.answer);
     await state.progress?.('stage', {
       stage: 'answer_provider',
@@ -176,7 +179,7 @@ export function createAnswerProvider(deps: {
     });
     const sourceLimitations = state.sourceLimitations ?? [];
     const prompt = sourceLimitations.length
-      ? `${promptStrategy.prompt}\nSource limitations: ${JSON.stringify(sourceLimitations.map((value) => value))}\nDo not claim evidence from a limited source; state the limitation and answer only what other evidence supports.`
+      ? `${promptStrategy.prompt}\nSource limitations: ${JSON.stringify(sourceLimitations.map((value) => value))}\nYou may answer facts directly supported by retrieved passages with citations, but do not present partial retrieval as a complete document summary or document-wide count. Clearly state when coverage is incomplete.`
       : promptStrategy.prompt;
     const method = structuredOutputMethod(state.runtime.answer);
     const model = (deps.model ?? createLangGraphModel(state.runtime.answer)).withStructuredOutput(

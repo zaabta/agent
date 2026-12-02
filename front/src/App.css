@@ -132,6 +132,20 @@
 .privacy-notice { margin: 0; color: var(--muted); }
 .privacy-unavailable,
 .privacy-document-help { color: var(--muted); font-size: 13px; }
+.privacy-diagnostic-list { display: grid; gap: 8px; margin-top: 12px; }
+.privacy-diagnostic-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+  gap: 12px;
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+}
+.privacy-diagnostic-row > div { display: grid; align-content: start; gap: 4px; min-width: 0; }
+.privacy-diagnostic-row b { color: var(--foreground); font-size: 10px; }
+.privacy-diagnostic-row small { overflow-wrap: anywhere; color: var(--muted); font-size: 9px; line-height: 1.45; }
+@media (max-width: 700px) { .privacy-diagnostic-row { grid-template-columns: 1fr; } }
 @media (max-width: 900px) {
   .privacy-stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .privacy-columns { grid-template-columns: 1fr; }
@@ -4934,6 +4948,43 @@ html[data-theme="dark"] ::selection {
 }
 .batch-upload-info .progress-track {
   margin: 4px 0 0;
+}
+.upload-stage-label {
+  text-transform: capitalize;
+}
+.ocr-progress-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin-top: 4px;
+  padding: 9px 10px;
+  border: 1px solid color-mix(in srgb, var(--primary) 22%, var(--border));
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--primary) 5%, var(--surface));
+}
+.ocr-progress-icon {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  place-items: center;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--primary) 10%, var(--surface));
+  color: var(--primary);
+}
+.ocr-progress-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.ocr-progress-copy b {
+  color: var(--foreground);
+  font-size: 10px;
+}
+.ocr-progress-copy small {
+  color: var(--muted-foreground);
+  font-size: 9px;
+  line-height: 1.45;
 }
 .documents-page .progress-track.indeterminate {
   position: relative;

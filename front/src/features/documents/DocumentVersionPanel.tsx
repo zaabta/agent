@@ -18,7 +18,7 @@ import { privacyLocale } from "../privacy/privacy.i18n";
 import { documentText } from "./documents.i18n";
 import { ACTIVE_VERSION_STATUSES, APP_DOCUMENT_STATUS, FAILED_OR_CANCELLED_DOCUMENT_STATUSES, REINDEXABLE_VERSION_STATUSES, RETRYABLE_VERSION_STATUSES, TERMINAL_DOCUMENT_JOB_STATUSES } from "./documents.constants";
 
-const fileAccept = ".md,.txt,.docx,.pdf,.xlsx,.xls,.csv";
+const fileAccept = ".md,.txt,.docx,.pdf,.xlsx,.xls,.csv,.png,.jpg,.jpeg";
 
 function errorText(error: unknown) {
   return error instanceof ApiError

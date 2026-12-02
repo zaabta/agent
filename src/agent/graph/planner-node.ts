@@ -55,7 +55,7 @@ export type PlannerState = {
   previousContext?: {
     summary?: string;
     entities?: string[];
-    sources?: Array<{ filename: string; sourceRef: string }>;
+    sources?: Array<{ documentId?: string; filename: string; sourceRef: string }>;
   };
   principal: AuthPrincipal;
   signal: AbortSignal;
@@ -74,13 +74,22 @@ export type PlannerState = {
     category: string;
     failedToolId?: string;
     retrySafe: boolean;
+    attemptedQuery?: string;
+    source?: string;
+    documentId?: string;
+    mode?: 'relevant' | 'document';
+    offset?: number;
+    attemptedCalls?: string[];
+    availableStrategies?: string[];
+    remainingExecutionAttempts?: number;
   };
   progress?: GraphProgress;
   llmCalls: number;
 };
 
 export function createPlannerNode(deps: {
-  privacy: Pick<PrivacyGateway, 'protectEvidence' | 'setDestination' | 'allowValues' | 'invoke'>;
+  privacy: Pick<PrivacyGateway, 'protectEvidence' | 'setDestination' | 'allowValues' | 'invoke'> &
+    Partial<Pick<PrivacyGateway, 'setExecutionStage'>>;
   model?: PlannerModel;
   onUsage?: (record: GraphUsage) => Promise<void> | void;
   onDiagnostic?: (diagnostic: {
@@ -93,6 +102,7 @@ export function createPlannerNode(deps: {
   }) => Promise<void> | void;
 }) {
   return async (state: PlannerState) => {
+    deps.privacy.setExecutionStage?.('planner');
     deps.privacy.setDestination(state.runtime.planner);
     await state.progress?.('stage', {
       stage: 'planning',

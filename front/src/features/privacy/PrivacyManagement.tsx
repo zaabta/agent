@@ -41,6 +41,12 @@ export function PrivacyManagement() {
     queryFn: ({ signal }) => api.privacyConfiguration(scopeId, signal),
     enabled: scope === 'global' || !!scopeId,
   });
+  const diagnostics = useQuery({
+    queryKey: ['privacy-diagnostics', scope, scopeId ?? 'unselected'],
+    queryFn: ({ signal }) => api.privacyDiagnostics(scopeId, signal),
+    enabled: scope === 'global' || !!scopeId,
+    refetchInterval: 30000,
+  });
   const docs = useQuery({
     queryKey: ['privacy-documents', 'global'],
     queryFn: ({ signal }) => loadPrivacyDocuments(undefined, signal),
@@ -319,8 +325,31 @@ export function PrivacyManagement() {
           </div>
         </div>
         <div className="privacy-unavailable">
-          {t.masked}: — · {t.restored}: — · {t.redacted}: — · {t.blocked}: — · {t.duration}: —
+          {t.localFallback}
         </div>
+        {diagnostics.isLoading ? (
+          <div className="privacy-unavailable">{t.loading}</div>
+        ) : diagnostics.isError ? (
+          <div className="privacy-unavailable">{t.unavailable}</div>
+        ) : diagnostics.data?.length ? (
+          <div className="privacy-diagnostic-list">
+            {diagnostics.data.map((item) => (
+              <article className="privacy-diagnostic-row" key={`${item.createdAt}:${item.requestId ?? 'unknown'}`}>
+                <div>
+                  <b>{new Date(item.createdAt).toLocaleString(locale === 'tr' ? 'tr-TR' : 'en-US')}</b>
+                  <small>{t.request}: {item.requestId ?? '—'} · {t.stage}: {item.executionStage}</small>
+                </div>
+                <div>
+                  <b>{item.policyDecision} · {item.providerTrust}</b>
+                  <small>{t.evidence}: {item.evidenceCounts.total} ({item.evidenceCounts.documents} {t.documentEvidence}, {item.evidenceCounts.registeredTools} {t.toolEvidence}, {item.evidenceCounts.structured} {t.structuredEvidence})</small>
+                  <small>{t.masked}: {item.maskedValueCount} · {t.restored}: {item.restoredValueCount} · {t.redacted}: {item.redactedValueCount} · {t.blocked}: {item.blockedRequestCount} · {t.duration}: {item.durationMs} {t.millisecondUnit}</small>
+                </div>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <div className="privacy-unavailable">{t.noDiagnostics}</div>
+        )}
       </section>
       <section className="panel privacy-panel">
         <div className="panel-heading">

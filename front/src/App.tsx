@@ -3192,6 +3192,14 @@ function Settings() {
   );
 }
 function errorMessage(error: unknown) {
+  if (error instanceof ApiError && error.code === "PRIVACY_BLOCKED")
+    return privacyLocale() === "tr"
+      ? "Gizlilik ilkesi bu isteği engelledi. Sınıflandırılmamış belge içeriği seçili dış modele gönderilmedi. Çalışma alanında onaylı yerel bir model varsa onu seçin; yoksa yetkili bir yöneticiden belgeyi sınıflandırmasını isteyin."
+      : "Privacy policy blocked this request. The unclassified document evidence was not sent to the selected external model. If an approved local model is configured for this workspace, select it; otherwise ask an authorized administrator to classify the document.";
+  if (error instanceof ApiError && error.code === "MASKING_FAILED")
+    return privacyLocale() === "tr"
+      ? "Gizlilik koruması isteği güvenli biçimde hazırlayamadı; istek modele gönderilmedi."
+      : "Privacy protection could not safely prepare this request, so it was not sent to the model.";
   if (error instanceof ApiError)
     return error.status
       ? `${error.message} (HTTP ${error.status})`

@@ -17,7 +17,7 @@ const backendMessages: Record<string, string> = {
   INVALID_TOKEN: "Your access token is invalid.",
   TOKEN_EXPIRED: "Your session expired. Sign in again.",
   UNSUPPORTED_FILE_TYPE:
-    "This file type is not supported. Choose .md, .txt, .docx, .pdf, .xlsx, .xls, or .csv.",
+    "This file type is not supported. Choose .md, .txt, .docx, .pdf, .xlsx, .xls, .csv, .png, .jpg, or .jpeg.",
   MIME_TYPE_MISMATCH: "The file content type does not match its extension.",
   FILE_TOO_LARGE: "The file exceeds the backend per-file upload limit.",
   EMPTY_FILE: "The selected file is empty.",

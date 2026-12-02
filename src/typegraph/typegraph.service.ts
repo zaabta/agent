@@ -188,6 +188,47 @@ export class TypegraphService implements OnModuleInit, OnModuleDestroy {
     return { documents: [...documents.values()], durationMs: Math.round(performance.now() - startedAt) };
   }
 
+  async getAuthorizedDocumentMetadata(documentIds: string[], tenantId: string) {
+    const ids = [...new Set(documentIds.filter((id) => typeof id === 'string' && id.length > 0))];
+    if (!ids.length) return [];
+    const documents = await this.prisma.appDocument.findMany({
+      where: { id: { in: ids }, tenantId, status: APP_DOCUMENT_STATUS.READY, deleteRequested: false },
+      select: {
+        id: true,
+        filename: true,
+        storageProvider: true,
+        storageFolder: true,
+        activeVersionId: true,
+      },
+    });
+    const versions = await this.prisma.appDocumentVersion.findMany({
+      where: {
+        tenantId,
+        id: { in: documents.flatMap((document) => document.activeVersionId ? [document.activeVersionId] : []) },
+      },
+      select: {
+        id: true,
+        documentId: true,
+        storageProvider: true,
+        storageFolder: true,
+        indexedChunkCount: true,
+        activeIndexGeneration: true,
+      },
+    });
+    return documents.map((document) => {
+      const version = versions.find((item) => item.id === document.activeVersionId && item.documentId === document.id);
+      return {
+        documentId: document.id,
+        filename: document.filename,
+        storageProvider: version?.storageProvider ?? document.storageProvider,
+        storageFolder: version?.storageFolder ?? document.storageFolder,
+        indexedChunkCount: version?.indexedChunkCount ?? 0,
+        activeIndexGeneration: version?.activeIndexGeneration ?? null,
+        icnCollectionId: 'documents',
+      };
+    });
+  }
+
   async deleteDocument(id: string, tenantId = config.tenantId, userId?: string) {
     return this.deleteDocumentScope(id, undefined, tenantId, userId);
   }
@@ -267,28 +308,49 @@ export class TypegraphService implements OnModuleInit, OnModuleDestroy {
     userId?: string,
     abortSignal?: AbortSignal,
     minScore = config.typegraphMinScore,
+    offset = 0,
+    maxHits = Math.min(Math.max(limit, 1), 8),
+    allowedDocumentIds?: string[],
   ): Promise<{
     query: string;
     hits: DocumentSearchHit[];
     timing: { embeddingMs: number; retrievalMs: number; searchMs: number };
+    diagnostics: {
+      candidateDocumentCount: number;
+      returnedChunkCount: number;
+      activeChunkCount: number;
+      belowThresholdChunkCount: number;
+      acceptedChunkCount: number;
+    };
   }> {
     const startedAt = performance.now();
     const client = await this.clientFor(tenantId);
     const candidateLimit = Math.min(Math.max(limit * 8, 16), 64);
     const activeScopes = await this.activeVersionScopes(tenantId);
     const indexedMetadata = new Map<string, Record<string, unknown>>();
-    const candidateDocumentIds = await this.activeTypegraphDocumentIds(
+    const activeCandidateDocumentIds = await this.activeTypegraphDocumentIds(
       client,
       userId,
       activeScopes,
       query,
       indexedMetadata,
     );
+    const allowedIds = allowedDocumentIds ? new Set(allowedDocumentIds) : undefined;
+    const candidateDocumentIds = allowedIds
+      ? activeCandidateDocumentIds.filter((id) => allowedIds.has(id.split('::')[0]!))
+      : activeCandidateDocumentIds;
     if (!candidateDocumentIds.length) {
       return {
         query,
         hits: [],
         timing: { embeddingMs: 0, retrievalMs: 0, searchMs: Math.round(performance.now() - startedAt) },
+        diagnostics: {
+          candidateDocumentCount: 0,
+          returnedChunkCount: 0,
+          activeChunkCount: 0,
+          belowThresholdChunkCount: 0,
+          acceptedChunkCount: 0,
+        },
       };
     }
     const measured = await runWithUsageContext(
@@ -317,6 +379,7 @@ export class TypegraphService implements OnModuleInit, OnModuleDestroy {
               graphReinforcement: 'only',
               ...(config.typegraphRerank ? { rerank: { topK: candidateLimit } } : {}),
               limit: candidateLimit,
+              offset: Math.max(0, Math.trunc(offset)),
               // TypeGraph SDK 0.6 supports documentIds filtering before semantic,
               // BM25/hybrid fusion, and reranking. The IDs are enumerated from the
               // tenant's active published versions below; post-filtering remains a
@@ -332,25 +395,31 @@ export class TypegraphService implements OnModuleInit, OnModuleDestroy {
 
     const searchDurationMs = performance.now() - startedAt;
     const embeddingDurationMs = measured.embeddingMs;
+    const activeHits = await this.activeVersionHits(
+      response.results.chunks,
+      tenantId,
+      new Set(candidateDocumentIds),
+      indexedMetadata,
+    );
+    const rankedHits = activeHits.map((hit) => this.toSearchHit(hit));
+    const qualifiedHits = rankedHits.filter((hit) => hit.score >= minScore);
+    const hits = qualifiedHits.slice(0, Math.min(Math.max(Math.trunc(maxHits), 1), 64));
     return {
       query,
-      // Keep retrieval inside TypeGraph, then discard weak native-ranked hits so
-      // unrelated high-level matches cannot be offered as factual evidence.
-      hits: (
-        await this.activeVersionHits(
-          response.results.chunks,
-          tenantId,
-          new Set(candidateDocumentIds),
-          indexedMetadata,
-        )
-      )
-        .map((hit) => this.toSearchHit(hit))
-        .filter((hit) => hit.score >= minScore)
-        .slice(0, Math.min(Math.max(limit, 1), 8)),
+      // Relevance mode keeps weak native-ranked hits out of factual answers.
+      // Explicit document mode can page its authorized document scope separately.
+      hits,
       timing: {
         embeddingMs: Math.round(embeddingDurationMs),
         retrievalMs: Math.max(0, Math.round(searchDurationMs - embeddingDurationMs)),
         searchMs: Math.round(searchDurationMs),
+      },
+      diagnostics: {
+        candidateDocumentCount: candidateDocumentIds.length,
+        returnedChunkCount: response.results.chunks.length,
+        activeChunkCount: activeHits.length,
+        belowThresholdChunkCount: rankedHits.length - qualifiedHits.length,
+        acceptedChunkCount: hits.length,
       },
     };
   }

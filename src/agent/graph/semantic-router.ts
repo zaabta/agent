@@ -49,7 +49,7 @@ export type RouterState = {
   previousContext?: {
     summary?: string;
     entities?: string[];
-    sources?: Array<{ filename: string; sourceRef: string }>;
+    sources?: Array<{ documentId?: string; filename: string; sourceRef: string }>;
   };
   toolEvidence?: CachedToolEvidence[];
   principal: AuthPrincipal;
@@ -62,7 +62,8 @@ export type RouterState = {
 
 export function createSemanticRouter(deps: {
   catalog: (principal: AuthPrincipal) => Promise<ToolCatalogEntry[]>;
-  privacy: Pick<PrivacyGateway, 'protectEvidence' | 'setDestination' | 'allowValues' | 'invoke'>;
+  privacy: Pick<PrivacyGateway, 'protectEvidence' | 'setDestination' | 'allowValues' | 'invoke'> &
+    Partial<Pick<PrivacyGateway, 'setExecutionStage'>>;
   model?: RouterModel;
   onUsage?: (record: GraphUsage) => Promise<void> | void;
 }) {
@@ -78,6 +79,7 @@ export function createSemanticRouter(deps: {
     'progress-completion': { category: 'ROUTER_FAILED', retryable: false },
   };
   return async (state: RouterState) => {
+    deps.privacy.setExecutionStage?.('router');
     deps.privacy.setDestination(state.runtime.router);
     const logFailure = (phase: RouterPhase, error: unknown, startedAt: number, codeFallback: string) => {
       const providerFailure = classifyProviderError(error);

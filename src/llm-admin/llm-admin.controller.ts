@@ -42,6 +42,12 @@ export class LlmAdminController {
   privacy(@Query('tenantId') tenantId?: string) {
     return this.service.privacyConfiguration(tenantId);
   }
+  @Get('privacy/diagnostics')
+  @InstallationOwnerOnly()
+  @ApiOperation({ summary: 'Read recent metadata-only privacy execution diagnostics' })
+  privacyDiagnostics(@Query('tenantId') tenantId?: string) {
+    return this.service.privacyDiagnostics(tenantId);
+  }
   @Post('privacy/policies')
   @InstallationOwnerOnly()
   createPrivacyPolicy(@Body() body: Record<string, unknown>, @Query('tenantId') tenantId: string | undefined, @CurrentPrincipal() principal: AuthPrincipal) {

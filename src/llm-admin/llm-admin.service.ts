@@ -361,6 +361,50 @@ export class LlmAdminService implements OnModuleInit {
     };
   }
 
+  async privacyDiagnostics(tenantId?: string) {
+    const rows = await this.prisma.auditLog.findMany({
+      where: { action: 'AI_PRIVACY_DECISION', ...(tenantId ? { tenantId } : {}) },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+      select: { createdAt: true, details: true },
+    });
+    const safeCounts = (value: unknown) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+      return Object.fromEntries(Object.entries(value).flatMap(([key, count]) =>
+        /^[A-Z_]{1,40}$/.test(key) && Number.isSafeInteger(count) && Number(count) >= 0
+          ? [[key, Number(count)]]
+          : [],
+      ));
+    };
+    return rows.map(({ createdAt, details }) => {
+      const item = details && typeof details === 'object' && !Array.isArray(details)
+        ? details as Record<string, unknown>
+        : {};
+      const evidence = item.evidenceCounts && typeof item.evidenceCounts === 'object' && !Array.isArray(item.evidenceCounts)
+        ? item.evidenceCounts as Record<string, unknown>
+        : {};
+      return {
+        createdAt: createdAt.toISOString(),
+        requestId: typeof item.requestId === 'string' && /^[0-9a-f-]{36}$/i.test(item.requestId) ? item.requestId : null,
+        executionStage: typeof item.executionStage === 'string' ? item.executionStage.slice(0, 80) : 'unknown',
+        providerTrust: item.providerTrust === 'LOCAL' ? 'LOCAL' : 'EXTERNAL',
+        policyDecision: ['ALLOW', 'MASK', 'REDACT', 'BLOCK'].includes(String(item.policyDecision)) ? item.policyDecision : 'UNKNOWN',
+        classifications: safeCounts(item.classifications),
+        evidenceCounts: {
+          total: Number.isSafeInteger(evidence.total) && Number(evidence.total) >= 0 ? Number(evidence.total) : 0,
+          documents: Number.isSafeInteger(evidence.documents) && Number(evidence.documents) >= 0 ? Number(evidence.documents) : 0,
+          registeredTools: Number.isSafeInteger(evidence.registeredTools) && Number(evidence.registeredTools) >= 0 ? Number(evidence.registeredTools) : 0,
+          structured: Number.isSafeInteger(evidence.structured) && Number(evidence.structured) >= 0 ? Number(evidence.structured) : 0,
+        },
+        maskedValueCount: Number.isSafeInteger(item.maskedValueCount) && Number(item.maskedValueCount) >= 0 ? Number(item.maskedValueCount) : 0,
+        restoredValueCount: Number.isSafeInteger(item.restoredValueCount) && Number(item.restoredValueCount) >= 0 ? Number(item.restoredValueCount) : 0,
+        redactedValueCount: Number.isSafeInteger(item.redactedValueCount) && Number(item.redactedValueCount) >= 0 ? Number(item.redactedValueCount) : 0,
+        blockedRequestCount: Number.isSafeInteger(item.blockedRequestCount) && Number(item.blockedRequestCount) >= 0 ? Number(item.blockedRequestCount) : 0,
+        durationMs: Number.isSafeInteger(item.durationMs) && Number(item.durationMs) >= 0 ? Number(item.durationMs) : 0,
+      };
+    });
+  }
+
   async createPrivacyPolicy(
     input: Omit<PrivacyPolicyRule, 'id'> & { id?: string },
     userId: string,

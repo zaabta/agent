@@ -353,12 +353,20 @@ export class AgentService implements OnModuleDestroy {
       }
       this.activeRuns.finish(run.runId, 'failed');
       const failure = safeAgentFailure(error);
+      console.error(JSON.stringify({
+        event: 'agent_stream_service_failure',
+        requestId: failure?.requestId ?? run.runId,
+        runId: run.runId,
+        failureCode: failure?.code ?? (error instanceof Error ? error.name : 'UNKNOWN_ERROR'),
+        classified: Boolean(failure),
+        durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+      }));
       if (failure && !failure.requestId)
         throw new AgentRequestFailure(failure.code, {
           requestId: run.runId,
           retryable: failure.retryable,
           retryAfterMs: failure.retryAfterMs,
-          telemetry: ['INVALID_MODEL_OUTPUT', 'OUTPUT_TRUNCATED', 'TOOL_EXECUTION_FAILED'].includes(
+          telemetry: ['INVALID_MODEL_OUTPUT', 'OUTPUT_TRUNCATED', 'TOOL_EXECUTION_FAILED', 'PRIVACY_BLOCKED', 'MASKING_FAILED', 'INVALID_PRIVACY_REFERENCE', 'EVIDENCE_VALIDATION_FAILED'].includes(
             failure.code,
           )
             ? undefined
@@ -392,7 +400,7 @@ export class AgentService implements OnModuleDestroy {
         previousContext: {
           summary: turn.conversationSummary ?? '',
           entities: turn.contextEntities ?? [],
-          sources: (turn.evidenceRefs ?? []).map(({ filename, sourceRef }) => ({ filename, sourceRef })),
+          sources: (turn.evidenceRefs ?? []).map(({ documentId, filename, sourceRef }) => ({ documentId, filename, sourceRef })),
         },
         signal: AbortSignal.timeout(config.agentTimeoutMs),
       });
@@ -470,13 +478,16 @@ export class AgentService implements OnModuleDestroy {
       turnId: turn.assistantMessageId,
     });
     let timeToFirstTextMs: number | null = null;
+    let currentStage = 'graph_creation';
     try {
       const graph = await this.createGraph(
         principal,
         runtime,
         async (event, data) => {
-          if (event === 'stage' && typeof data.stage === 'string')
+          if (event === 'stage' && typeof data.stage === 'string') {
+            currentStage = data.stage;
             await this.updateAssistantStage(turn.conversationId, turn.assistantMessageId, data.stage);
+          }
           await write(event, data);
         },
         { conversationId: turn.conversationId, logicalRequestId: turn.assistantMessageId },
@@ -491,7 +502,7 @@ export class AgentService implements OnModuleDestroy {
         previousContext: {
           summary: turn.conversationSummary ?? '',
           entities: turn.contextEntities ?? [],
-          sources: (turn.evidenceRefs ?? []).map(({ filename, sourceRef }) => ({ filename, sourceRef })),
+          sources: (turn.evidenceRefs ?? []).map(({ documentId, filename, sourceRef }) => ({ documentId, filename, sourceRef })),
         },
         signal: abortSignal,
       });
@@ -544,6 +555,17 @@ export class AgentService implements OnModuleDestroy {
       await write('done', { ...result, requestId: final.requestId, finishObserved: true, telemetry: timing });
       return result;
     } catch (error) {
+      const failure = safeAgentFailure(error);
+      console.error(JSON.stringify({
+        event: 'agent_stream_graph_failure',
+        requestId: failure?.requestId ?? turn.assistantMessageId,
+        runId,
+        stage: currentStage,
+        executionPath: 'shared_langgraph_invoke',
+        failureCode: failure?.code ?? (error instanceof Error ? error.name : 'UNKNOWN_ERROR'),
+        classified: Boolean(failure),
+        durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+      }));
       if (turn.pendingToolCall)
         await this.conversationContext
           .setPendingToolCall(turn.conversationId, principal, null)
@@ -553,7 +575,6 @@ export class AgentService implements OnModuleDestroy {
         turn.assistantMessageId,
         abortSignal.aborted ? 'interrupted' : 'failed',
       ).catch(() => undefined);
-      const failure = safeAgentFailure(error);
       if (failure)
         throw new AgentRequestFailure(failure.code, {
           requestId: turn.assistantMessageId,
