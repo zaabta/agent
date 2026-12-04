@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { createVault, redact, restore, scan, type Vault } from 'flare-redact';
+import { createVault, DETECTORS, redact, restore, scan, type Vault } from 'flare-redact';
 import { modelEndpoint, type RuntimeModelSnapshot } from '../llm-admin/runtime-model.js';
 import {
+  PRIVACY_DISCLOSURE_PURPOSES,
   PRIVACY_ACTION,
   PRIVACY_CLASSIFICATION,
   PRIVACY_CLASSIFICATIONS,
@@ -14,6 +15,14 @@ import {
   resolveProviderTrust,
 } from './privacy-policies.js';
 import type { PrivacyClassification, PrivacyPolicyConfig, PrivacyProviderTrust } from './privacy.types.js';
+
+type DisclosurePurpose = (typeof PRIVACY_DISCLOSURE_PURPOSES)[number];
+type ConversationTurn = {
+  role: 'user' | 'assistant';
+  content: string;
+  privacySources?: Array<{ type: 'document' | 'registered-tool' | 'structured'; sourceId: string; documentVersionId?: string; version?: number; classification: string; authorized?: boolean }>;
+};
+type ConversationSource = { documentId?: string; filename: string; sourceRef: string; privacyClassification?: string };
 
 type Schema = {
   type?: string | string[];
@@ -175,8 +184,11 @@ export function createPrivacyGateway(
       source?: string;
       fieldPath?: string;
       documentClassification?: string;
+      sourceId?: string;
+      purpose?: string;
       exact?: boolean;
       unstructured?: boolean;
+      protectionOnly?: boolean;
     } = {},
   ) => {
     const trustCategory = trust();
@@ -187,12 +199,16 @@ export function createPrivacyGateway(
       classified,
       {
         source: context.source,
+        sourceId: context.sourceId,
+        provider: destination?.provider,
+        purpose: context.purpose,
         ...(context.documentClassification !== undefined
           ? { documentClassification: classification(context.documentClassification) }
           : {}),
         fieldPath: context.fieldPath,
         providerTrust: trustCategory,
         tenantId,
+        protectionOnly: context.protectionOnly,
       },
       policyConfig.rules,
       value,
@@ -265,16 +281,67 @@ export function createPrivacyGateway(
         source?: string;
         fieldPath?: string;
         documentClassification?: string;
+        sourceId?: string;
+        purpose?: string;
         unstructured?: boolean;
       } = {},
     ) =>
       maskText(value, {
         ...context,
+        protectionOnly:
+          context.source === 'document' &&
+          classification(context.documentClassification) === PRIVACY_CLASSIFICATION.UNKNOWN,
         exact:
           !context.unstructured &&
           classification(context.classification ?? context.documentClassification) !==
             PRIVACY_CLASSIFICATION.UNKNOWN,
       }),
+    assertDocumentDisclosure(documentClassification?: string, sourceId?: string, purpose = 'answer') {
+      const classified = classification(documentClassification);
+      const providerTrust = trust();
+      const decision = resolvePrivacyDecision(
+        classified,
+        { source: 'document', sourceId, provider: destination?.provider, purpose, documentClassification: classified, providerTrust, tenantId },
+        policyConfig.rules,
+      );
+      metrics.providerTrust = providerTrust;
+      metrics.policyDecision = decision.action;
+      if (decision.action === PRIVACY_ACTION.BLOCK) blockRequest();
+    },
+    protectConversationHistory(turns: ConversationTurn[], purpose: DisclosurePurpose, tools: Array<{ id: string; version?: number }> = []) {
+      return turns.map((turn) => {
+        if (turn.role !== 'assistant')
+          return { role: turn.role, content: maskText(turn.content, { classification: 'UNKNOWN', source: 'conversation' }) };
+        if (!turn.privacySources?.length) return { role: turn.role, content: '[Prior answer withheld: source privacy provenance unavailable.]' };
+        if (turn.privacySources.some((source) =>
+          source.type === 'structured' || !source.authorized ||
+          (source.type === 'registered-tool' && trust() === PRIVACY_PROVIDER_TRUST_CATEGORY.EXTERNAL && classification(source.classification) === PRIVACY_CLASSIFICATION.UNKNOWN) ||
+          (source.type === 'registered-tool' && !tools.some((tool) => tool.id === source.sourceId && tool.version === source.version))
+        )) return { role: turn.role, content: '[Prior answer withheld: its source is not approved for this model.]' };
+        const content = turn.privacySources.reduce((value, source) => maskText(value, {
+          classification: source.classification,
+          source: source.type === 'document' ? 'document' : 'registered-tool',
+          ...(source.type === 'document' ? { documentClassification: source.classification } : {}),
+          sourceId: source.sourceId,
+          purpose,
+          unstructured: true,
+        }), turn.content);
+        return { role: turn.role, content };
+      });
+    },
+    protectConversationSources(sources: ConversationSource[], purpose: DisclosurePurpose) {
+      return sources.flatMap((source) => {
+        const classified = classification(source.privacyClassification);
+        const context = { source: 'document', sourceId: source.documentId, provider: destination?.provider, purpose, documentClassification: classified, providerTrust: trust(), tenantId };
+        const decision = resolvePrivacyDecision(classified, context, policyConfig.rules);
+        if (decision.action === PRIVACY_ACTION.BLOCK) return [];
+        return [{
+          documentId: source.documentId,
+          filename: maskText(source.filename, { ...context, classification: classified, unstructured: true }),
+          sourceRef: maskText(source.sourceRef, { ...context, classification: classified, unstructured: true }),
+        }];
+      });
+    },
     protectEvidence(
       value: unknown,
       schema: unknown,
@@ -449,13 +516,21 @@ export function createPrivacyGateway(
         return value;
       };
       const vault = createVault({
-        preset: 'llm',
-        enable: ['high_entropy'],
+        ...(providerTrust === PRIVACY_PROVIDER_TRUST_CATEGORY.EXTERNAL
+          ? { preset: 'llm' as const, enable: ['high_entropy'] }
+          : { only: ['custom_term'] }),
         redactKeys: true,
         allow: allowlist(),
         terms: [...invocationTerms],
       });
-      const safe = safelyRedact(prepare(input), vault);
+      const prepared = safelyRedact(prepare(input), vault);
+      const safe = providerTrust === PRIVACY_PROVIDER_TRUST_CATEGORY.LOCAL
+        ? redact(prepared, {
+            detectors: DETECTORS.filter((detector) => detector.tags?.includes('secret') && detector.id !== 'high_entropy'),
+            redactKeys: true,
+            mask: '[REDACTED_SECRET]',
+          })
+        : prepared;
       const normalized = normalizeReferences(safe, addVault(purpose, vault));
       return model.invoke(normalized, options);
     },

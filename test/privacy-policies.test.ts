@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { effectivePrivacyAction, parsePrivacyPolicyConfig } from '../src/privacy/privacy-policies.js';
+import { effectivePrivacyAction, parsePrivacyPolicyConfig, resolvePrivacyDecision } from '../src/privacy/privacy-policies.js';
 import { createPrivacyGateway } from '../src/privacy/privacy-gateway.js';
 import { invalidatePrivacyPolicyCache, loadPrivacyPolicyConfig } from '../src/privacy/privacy-policies.js';
 import { LlmAdminController } from '../src/llm-admin/llm-admin.controller.js';
@@ -89,6 +89,22 @@ test('mandatory baseline prevents external rules from allowing secrets, restrict
     ),
     'BLOCK',
   );
+});
+
+test('UNKNOWN document approval is bound to one source, external provider, and disclosure purpose', () => {
+  const rules = parsePrivacyPolicyConfig({ rules: [{
+    id: 'unknown-source-approval', name: 'Synthetic scoped approval', enabled: true, action: 'ALLOW',
+    classification: 'UNKNOWN', documentClassification: 'UNKNOWN', source: 'document',
+    sourceId: '11111111-1111-4111-8111-111111111111', provider: 'openai', purpose: 'answer', providerTrust: 'EXTERNAL',
+  }] }).rules;
+  const matching = {
+    source: 'document', sourceId: '11111111-1111-4111-8111-111111111111', provider: 'openai', purpose: 'answer',
+    documentClassification: 'UNKNOWN' as const, providerTrust: 'EXTERNAL' as const,
+  };
+  assert.equal(resolvePrivacyDecision('UNKNOWN', matching, rules).action, 'MASK');
+  assert.equal(resolvePrivacyDecision('UNKNOWN', { ...matching, sourceId: '22222222-2222-4222-8222-222222222222' }, rules).action, 'BLOCK');
+  assert.equal(resolvePrivacyDecision('UNKNOWN', { ...matching, provider: 'google' }, rules).action, 'BLOCK');
+  assert.equal(resolvePrivacyDecision('UNKNOWN', { ...matching, purpose: 'planner' }, rules).action, 'BLOCK');
 });
 
 test('runtime policy changes are picked up after cache invalidation without a restart', async () => {

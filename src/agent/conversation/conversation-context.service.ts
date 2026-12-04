@@ -21,6 +21,7 @@ export interface ConversationSourceReference {
   sourceRef: string;
   chunkIndex: number;
   documentVersionId?: string;
+  privacyClassification?: string;
 }
 
 type ConversationContextRow = {
@@ -202,11 +203,12 @@ export class ConversationContextService {
           source.documentId && source.filename && source.sourceRef && Number.isInteger(source.chunkIndex),
       )
       .slice(0, CONVERSATION_CONTEXT_LIMITS.evidenceReferences)
-      .map(({ documentId, filename, sourceRef, documentVersionId }) => ({
+      .map(({ documentId, filename, sourceRef, documentVersionId, privacyClassification }) => ({
         documentId,
         filename,
         sourceRef,
         ...(documentVersionId ? { documentVersionId } : {}),
+        ...(privacyClassification ? { privacyClassification } : {}),
       }));
     const previousRefs = Array.isArray(previous?.evidenceRefs) ? previous.evidenceRefs : [];
     // Old refs survive only a detected related turn; every use is still reauthorized by retrieval.

@@ -49,13 +49,13 @@ export type AgentPlan = z.infer<typeof planSchema>;
 
 export type PlannerState = {
   message: string;
-  history: Array<{ role: 'user' | 'assistant'; content: string }>;
+  history: import('./graph-model-types.js').GraphTurn[];
   memories: Array<{ category: string; content: string }>;
   previousSelection?: StructuredSelection;
   previousContext?: {
     summary?: string;
     entities?: string[];
-    sources?: Array<{ documentId?: string; filename: string; sourceRef: string }>;
+    sources?: Array<{ documentId?: string; documentVersionId?: string; privacyClassification?: string; filename: string; sourceRef: string }>;
   };
   principal: AuthPrincipal;
   signal: AbortSignal;
@@ -88,7 +88,8 @@ export type PlannerState = {
 };
 
 export function createPlannerNode(deps: {
-  privacy: Pick<PrivacyGateway, 'protectEvidence' | 'setDestination' | 'allowValues' | 'invoke'> &
+  privacy: Pick<PrivacyGateway, 'mask' | 'protectEvidence' | 'setDestination' | 'allowValues' | 'invoke'> &
+    Partial<Pick<PrivacyGateway, 'protectConversationHistory' | 'protectConversationSources'>> &
     Partial<Pick<PrivacyGateway, 'setExecutionStage'>>;
   model?: PlannerModel;
   onUsage?: (record: GraphUsage) => Promise<void> | void;
@@ -109,10 +110,8 @@ export function createPlannerNode(deps: {
       status: 'in_progress',
       message: 'Planning authorized evidence retrieval',
     });
-    const conversation = boundedConversationContext(state.history, 8, 3000).map((turn) => ({
-      role: turn.role,
-      content: turn.content,
-    }));
+    const boundedHistory = boundedConversationContext(state.history, 8, 3000);
+    const conversation = deps.privacy.protectConversationHistory?.(boundedHistory, 'planner', state.catalog) ?? boundedHistory.map((turn) => ({ role: turn.role, content: deps.privacy.mask(turn.content, { classification: 'UNKNOWN', source: 'conversation' }) }));
     const maskedMessage = state.message;
     const catalog = state.catalog.map(({ id, description, input, output }) => ({
       id,
@@ -128,7 +127,10 @@ export function createPlannerNode(deps: {
     const selection = state.previousSelection ?? null;
     const previousContext = state.previousContext ?? {};
     const maskedSelection = JSON.stringify(selection);
-    const maskedPreviousContext = JSON.stringify(previousContext);
+    const maskedPreviousContext = JSON.stringify({
+      ...previousContext,
+      sources: deps.privacy.protectConversationSources?.(previousContext.sources ?? [], 'planner') ?? [],
+    });
     const pendingToolCall = state.pendingToolCall
       ? {
           ...state.pendingToolCall,
@@ -156,7 +158,10 @@ export function createPlannerNode(deps: {
       conversation,
       priorSelection: maskedSelection,
       priorContext: maskedPreviousContext,
-      memories: state.memories.map((memory) => ({ category: memory.category, content: memory.content })),
+      memories: state.memories.map((memory) => ({
+        category: memory.category,
+        content: deps.privacy.mask(memory.content, { classification: 'UNKNOWN', source: 'conversation' }),
+      })),
       message: maskedMessage,
     });
     const method = structuredOutputMethod(state.runtime.planner);

@@ -136,10 +136,14 @@ export function resolvePrivacyDecision(
   classification: PrivacyClassification,
   context: {
     source?: string;
+    sourceId?: string;
+    provider?: string;
+    purpose?: string;
     documentClassification?: PrivacyClassification;
     fieldPath?: string;
     providerTrust: PrivacyProviderTrust;
     tenantId?: string;
+    protectionOnly?: boolean;
   },
   rules: PrivacyPolicyRule[],
   value?: string,
@@ -148,6 +152,9 @@ export function resolvePrivacyDecision(
     rule.enabled &&
     (!rule.classification || rule.classification === classification) &&
     (!rule.source || rule.source === context.source) &&
+    (!rule.sourceId || rule.sourceId === context.sourceId) &&
+    (!rule.provider || rule.provider === context.provider) &&
+    (!rule.purpose || rule.purpose === context.purpose) &&
     (!rule.documentClassification || rule.documentClassification === context.documentClassification) &&
     (!rule.fieldPath || rule.fieldPath === context.fieldPath) &&
     (!rule.providerTrust || rule.providerTrust === context.providerTrust) &&
@@ -182,7 +189,16 @@ export function resolvePrivacyDecision(
     action = PRIVACY_ACTION.MASK;
   const unknownDocumentEvidence =
     context.source === 'document' && context.documentClassification === PRIVACY_CLASSIFICATION.UNKNOWN;
-  const minimum = unknownDocumentEvidence && context.providerTrust === PRIVACY_PROVIDER_TRUST_CATEGORY.EXTERNAL
+  const explicitlyApprovedUnknownDocument = matches.some((rule) =>
+    rule.action === PRIVACY_ACTION.ALLOW &&
+    rule.classification === PRIVACY_CLASSIFICATION.UNKNOWN &&
+    rule.source === 'document' &&
+    Boolean(rule.sourceId && rule.provider && rule.purpose) &&
+    rule.documentClassification === PRIVACY_CLASSIFICATION.UNKNOWN &&
+    rule.providerTrust === PRIVACY_PROVIDER_TRUST_CATEGORY.EXTERNAL,
+  );
+  const minimum = unknownDocumentEvidence && context.providerTrust === PRIVACY_PROVIDER_TRUST_CATEGORY.EXTERNAL &&
+    !context.protectionOnly && !explicitlyApprovedUnknownDocument
     ? PRIVACY_ACTION.BLOCK
     : mandatoryAction[context.providerTrust][classification];
   if (minimum && PRIVACY_ACTION_PRECEDENCE[action] < PRIVACY_ACTION_PRECEDENCE[minimum]) action = minimum;

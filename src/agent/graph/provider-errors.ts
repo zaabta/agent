@@ -20,7 +20,8 @@ export type AgentErrorCategory =
   | 'PRIVACY_BLOCKED'
   | 'MASKING_FAILED'
   | 'INVALID_PRIVACY_REFERENCE'
-  | 'EVIDENCE_VALIDATION_FAILED';
+  | 'EVIDENCE_VALIDATION_FAILED'
+  | 'INTERNAL_ERROR';
 
 const AGENT_ERROR_POLICY: Record<AgentErrorCategory, { retryable: boolean }> = {
   RATE_LIMITED: { retryable: true }, QUOTA_EXCEEDED: { retryable: false },
@@ -32,6 +33,7 @@ const AGENT_ERROR_POLICY: Record<AgentErrorCategory, { retryable: boolean }> = {
   TOOL_EXECUTION_FAILED: { retryable: false }, TOOL_CATALOG_FAILED: { retryable: false }, ROUTER_FAILED: { retryable: false },
   PRIVACY_BLOCKED: { retryable: false }, MASKING_FAILED: { retryable: false },
   INVALID_PRIVACY_REFERENCE: { retryable: false }, EVIDENCE_VALIDATION_FAILED: { retryable: false },
+  INTERNAL_ERROR: { retryable: false },
 };
 const AGENT_ERROR_CATEGORIES = new Set(Object.keys(AGENT_ERROR_POLICY));
 const PROVIDER_RETRYABLE_CODES = new Set<ProviderErrorCode>(
@@ -597,10 +599,11 @@ export function safeAgentErrorMessage(code: AgentErrorCategory): string {
       'The selected model rejected its configuration. Check the provider and structured output settings.',
     TOOL_CATALOG_FAILED: 'ICN AI could not load the available workspace capabilities. Please retry.',
     ROUTER_FAILED: 'ICN AI could not classify this request. Please retry.',
-    PRIVACY_BLOCKED: 'Privacy policy blocked this request. The unclassified document evidence was not sent to the selected external model. If an approved local model is configured for this workspace, select it; otherwise ask an authorized administrator to classify the document.',
+    PRIVACY_BLOCKED: 'Privacy policy blocked this request. The selected model was not changed and the protected evidence was not sent. Ask an authorized administrator to approve this specific source for this provider and disclosure purpose in Privacy & Data Protection settings, or choose a configured authorized alternative.',
     MASKING_FAILED: 'Privacy protection could not safely prepare this request, so it was not sent to the model.',
     INVALID_PRIVACY_REFERENCE: 'A protected value could not be safely validated, so the request was stopped.',
     EVIDENCE_VALIDATION_FAILED: 'The retrieved evidence did not pass authorization and provenance checks, so it was not used.',
+    INTERNAL_ERROR: 'ICN AI could not complete this request because of an internal error.',
   };
   return messages[code];
 }
@@ -627,7 +630,7 @@ export function safeAgentClientResponse(value: unknown) {
     provider?.statusCode ??
     (failure.code === 'PRIVACY_BLOCKED' || failure.code === 'MASKING_FAILED' || failure.code === 'INVALID_PRIVACY_REFERENCE'
       ? 422
-      : failure.code === 'EVIDENCE_VALIDATION_FAILED'
+      : failure.code === 'EVIDENCE_VALIDATION_FAILED' || failure.code === 'INTERNAL_ERROR'
         ? 500
         : failure.code === 'TIMEOUT'
       ? 504

@@ -11,6 +11,7 @@ import { structuredOutputMethod } from '../../llm-admin/model-capabilities.js';
 import type { AnswerModel, GraphProgress, GraphUsage } from './graph-model-types.js';
 import type { ToolCatalogEntry } from '../tools/tool-registry.js';
 import type { PrivacyGateway } from '../../privacy/privacy-gateway.js';
+import { safeAgentFailure } from './provider-errors.js';
 
 export type AnswerProviderState = {
   route: 'conversation' | 'workspace';
@@ -19,7 +20,7 @@ export type AnswerProviderState = {
   evidence?: AgentEvidencePackage;
   bindings: EvidenceReferenceBinding[];
   message: string;
-  history: Array<{ role: 'user' | 'assistant'; content: string }>;
+  history: import('./graph-model-types.js').GraphTurn[];
   memories: Array<{ category: string; content: string }>;
   catalog: ToolCatalogEntry[];
   answerStrategy?: string;
@@ -34,7 +35,8 @@ export type AnswerProviderState = {
 
 async function generateUserFacingMessage(
   deps: {
-    privacy: Pick<PrivacyGateway, 'protectEvidence' | 'setDestination' | 'allowValues' | 'invoke'> &
+    privacy: Pick<PrivacyGateway, 'protectEvidence' | 'setDestination' | 'allowValues' | 'invoke' | 'assertDocumentDisclosure'> &
+      Partial<Pick<PrivacyGateway, 'protectConversationHistory'>> &
       Partial<Pick<PrivacyGateway, 'setExecutionStage'>>;
     model?: AnswerModel;
     onUsage?: (record: GraphUsage) => Promise<void> | void;
@@ -71,6 +73,9 @@ async function generateUserFacingMessage(
     });
     return { text: result.parsed.reply, llmCalls: 1 };
   } catch (error) {
+    const failure = safeAgentFailure(error);
+    if (failure && ['PRIVACY_BLOCKED', 'MASKING_FAILED', 'INVALID_PRIVACY_REFERENCE'].includes(failure.code))
+      throw error;
     await deps.onUsage?.({
       requestId: state.requestId,
       role: 'ANSWER',
@@ -83,7 +88,8 @@ async function generateUserFacingMessage(
 }
 
 export function createAnswerProvider(deps: {
-  privacy: Pick<PrivacyGateway, 'mask' | 'protectEvidence' | 'setDestination' | 'allowValues' | 'invoke'> &
+  privacy: Pick<PrivacyGateway, 'mask' | 'protectEvidence' | 'setDestination' | 'allowValues' | 'invoke' | 'assertDocumentDisclosure'> &
+    Partial<Pick<PrivacyGateway, 'protectConversationHistory'>> &
     Partial<Pick<PrivacyGateway, 'setExecutionStage'>>;
   model?: AnswerModel;
   onUsage?: (record: GraphUsage) => Promise<void> | void;
@@ -128,7 +134,7 @@ export function createAnswerProvider(deps: {
       const reply = await generateUserFacingMessage(
         deps,
         state,
-        `No validated evidence supports an answer yet, and no further retrieval will run during this turn. Briefly explain the limitation in the user's language. Do not promise future work or ask the user to fix system, authentication, permission, or network problems. Do not make factual claims about the requested data.\nRequest: ${state.message}\nConversation: ${JSON.stringify(state.history.slice(-8).map((turn) => ({ role: turn.role, content: turn.content })))}\nSource limitations: ${JSON.stringify((state.sourceLimitations ?? []).map((value) => value))}\nAuthorized capabilities: ${JSON.stringify(state.catalog.map(({ id, description }) => ({ id, description: description })))}`,
+        `No validated evidence supports an answer yet, and no further retrieval will run during this turn. Briefly explain the limitation in the user's language. Do not promise future work or ask the user to fix system, authentication, permission, or network problems. Do not make factual claims about the requested data.\nRequest: ${state.message}\nConversation: ${JSON.stringify(deps.privacy.protectConversationHistory?.(state.history.slice(-8), 'answer', state.catalog) ?? state.history.slice(-8).map((turn) => ({ role: turn.role, content: deps.privacy.mask(turn.content, { classification: 'UNKNOWN', source: 'conversation' }) })))}\nSource limitations: ${JSON.stringify((state.sourceLimitations ?? []).map((value) => value))}\nAuthorized capabilities: ${JSON.stringify(state.catalog.map(({ id, description }) => ({ id, description: description })))}`,
         fallback,
       );
       return {
@@ -170,7 +176,7 @@ export function createAnswerProvider(deps: {
     });
     const promptStrategy = buildAnswerPrompt(state.route, {
       message: state.message,
-      history: state.history,
+      history: deps.privacy.protectConversationHistory?.(state.history, 'answer', state.catalog) ?? state.history.map((turn) => ({ role: turn.role, content: deps.privacy.mask(turn.content, { classification: 'UNKNOWN', source: 'conversation' }) })),
       memories: state.memories,
       catalog: state.catalog,
       items,
@@ -181,6 +187,8 @@ export function createAnswerProvider(deps: {
     const prompt = sourceLimitations.length
       ? `${promptStrategy.prompt}\nSource limitations: ${JSON.stringify(sourceLimitations.map((value) => value))}\nYou may answer facts directly supported by retrieved passages with citations, but do not present partial retrieval as a complete document summary or document-wide count. Clearly state when coverage is incomplete.`
       : promptStrategy.prompt;
+    for (const item of items)
+      if (item.type === 'document') deps.privacy.assertDocumentDisclosure(item.privacyClassification, item.citation.documentId, 'answer');
     const method = structuredOutputMethod(state.runtime.answer);
     const model = (deps.model ?? createLangGraphModel(state.runtime.answer)).withStructuredOutput(
       claimSchema,
@@ -216,14 +224,11 @@ export function createAnswerProvider(deps: {
         outcome: 'success' as const,
       };
     } catch (error) {
-      const err = error instanceof Error ? error : new Error(String(error));
+      const failure = safeAgentFailure(error);
       console.error('[AnswerProvider] FAILED', {
-        name: err.name,
-        code: (error as any)?.code,
-        message: err.message,
-        provider: state.runtime.answer.provider,
-        model: state.runtime.answer.model,
         requestId: state.requestId,
+        stage: 'answer_provider',
+        errorCategory: failure?.code ?? (error instanceof Error ? error.name : 'UNKNOWN_ERROR'),
       });
       await deps.onUsage?.({
         requestId: state.requestId,

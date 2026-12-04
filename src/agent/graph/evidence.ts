@@ -92,12 +92,14 @@ export type ResolvedEvidenceSource = {
   filename: string;
   sourceRef: string;
   chunkIndex: number;
+  privacyClassification?: import('../../privacy/privacy-policies.js').PrivacyClassification;
 };
 export type EvidenceReferenceBinding = {
   evidenceId: string;
   sourceRefs: string[];
   sources: ResolvedEvidenceSource[];
   toolId?: string;
+  privacySources?: Array<{ type: 'document' | 'registered-tool' | 'structured'; sourceId: string; documentVersionId?: string; version?: number; classification: string }>;
 };
 export type EvidenceReadiness = 'authorized' | 'no-evidence' | 'invalid';
 export type EvidencePreparationResult = { readiness: EvidenceReadiness; issues: string[] };
@@ -206,6 +208,7 @@ function sourceFromDocument(item: DocumentEvidence): ResolvedEvidenceSource {
     filename: citation.filename,
     sourceRef: item.sourceRef,
     chunkIndex: citation.chunkIndex,
+    ...(item.privacyClassification ? { privacyClassification: item.privacyClassification } : {}),
     ...(citation.documentVersionId ? { documentVersionId: citation.documentVersionId } : {}),
     ...(citation.chunkId ? { chunkId: citation.chunkId } : {}),
     ...(Number.isInteger(citation.pageNumber) ? { pageNumber: citation.pageNumber } : {}),
@@ -312,6 +315,13 @@ export function resolveEvidenceSources(evidence: AgentEvidencePackage): {
       sourceRefs: resolved.map((source) => source.sourceRef),
       sources: resolved,
       ...(item.type === 'registered-tool' ? { toolId: item.toolId } : {}),
+      privacySources: item.type === 'document'
+        ? [{ type: 'document', sourceId: item.citation.documentId, ...(item.citation.documentVersionId ? { documentVersionId: item.citation.documentVersionId } : {}), classification: item.privacyClassification ?? 'UNKNOWN' }]
+        : item.type === 'registered-tool'
+          ? [{ type: 'registered-tool', sourceId: item.toolId, ...(item.version !== undefined ? { version: item.version } : {}), classification: item.classification ?? 'UNKNOWN' }]
+          : item.type === 'structured'
+            ? [{ type: 'structured', sourceId: item.operation ?? 'structured', classification: item.classification ?? 'UNKNOWN' }]
+            : [],
     });
   }
   return { bindings, sources: [...sources.values()] };

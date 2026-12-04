@@ -10,6 +10,7 @@ export const conversationEvidenceReferencesSchema = z
       filename: z.string().max(500),
       sourceRef: z.string().max(1000),
       documentVersionId: z.string().uuid().optional(),
+      privacyClassification: z.string().optional(),
     }),
   )
   .max(MAX_CONVERSATION_EVIDENCE_REFERENCES);
@@ -19,6 +20,7 @@ export interface ConversationEvidenceReference {
   filename: string;
   sourceRef: string;
   documentVersionId?: string;
+  privacyClassification?: string;
 }
 
 /** Previous references are search hints only when recent discourse/context indicates continuity. */

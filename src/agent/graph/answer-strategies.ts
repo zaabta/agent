@@ -5,12 +5,12 @@ import type { PrivacyGateway } from '../../privacy/privacy-gateway.js';
 
 export type AnswerPromptContext = {
   message: string;
-  history: Array<{ role: 'user' | 'assistant'; content: string }>;
+  history: import('./graph-model-types.js').GraphTurn[];
   memories: Array<{ category: string; content: string }>;
   catalog: ToolCatalogEntry[];
   items: AgentEvidence[];
   bindings: EvidenceReferenceBinding[];
-  privacy: Pick<PrivacyGateway, 'mask' | 'protectEvidence'>;
+  privacy: Pick<PrivacyGateway, 'mask' | 'protectEvidence'> & Partial<Pick<PrivacyGateway, 'protectConversationHistory'>>;
 };
 export type AnswerPrompt = { system: string; prompt: string };
 type PromptStrategy = (context: AnswerPromptContext) => AnswerPrompt;
@@ -93,15 +93,12 @@ const strategies = new Map<string, Strategy>([
 
 const conversationPrompt: PromptStrategy = (context) => {
   const history = JSON.stringify(
-    boundedConversationContext(context.history, 8, 3000).map((turn) => ({
-      role: turn.role,
-      content: turn.content,
-    })),
+    context.privacy.protectConversationHistory?.(boundedConversationContext(context.history, 8, 3000), 'answer', context.catalog) ?? context.history.map((turn) => ({ role: turn.role, content: context.privacy.mask(turn.content, { classification: 'UNKNOWN', source: 'conversation' }) })),
   );
   const memories = JSON.stringify(
     context.memories.map((memory) => ({
       category: memory.category,
-      content: memory.content,
+      content: context.privacy.mask(memory.content, { classification: 'UNKNOWN', source: 'conversation' }),
     })),
   );
   const capabilities = JSON.stringify(context.catalog.map(({ id, description }) => ({ id, description })));
@@ -114,15 +111,24 @@ const conversationPrompt: PromptStrategy = (context) => {
 
 const workspacePrompt: PromptStrategy = (context) => {
   const history = JSON.stringify(
-    boundedConversationContext(context.history, 8, 3000).map((turn) => ({
-      role: turn.role,
-      content: turn.content,
-    })),
+    context.privacy.protectConversationHistory?.(boundedConversationContext(context.history, 8, 3000), 'answer', context.catalog) ?? context.history.map((turn) => ({ role: turn.role, content: context.privacy.mask(turn.content, { classification: 'UNKNOWN', source: 'conversation' }) })),
   );
   const evidence = context.items.map((item) => ({
     id: item.id,
     type: item.type,
-    citations: context.bindings.find((binding) => binding.evidenceId === item.id)?.sources ?? [],
+    citations: context.bindings.find((binding) => binding.evidenceId === item.id)?.sources.map((source) =>
+      item.type === 'document'
+        ? {
+            ...source,
+            filename: context.privacy.mask(source.filename, { source: 'document', documentClassification: item.privacyClassification }),
+            sourceRef: context.privacy.mask(source.sourceRef, { source: 'document', documentClassification: item.privacyClassification }),
+            ...(source.location ? { location: context.privacy.mask(source.location, { source: 'document', documentClassification: item.privacyClassification }) } : {}),
+            ...(source.headingPath ? { headingPath: source.headingPath.map((value) => context.privacy.mask(value, { source: 'document', documentClassification: item.privacyClassification })) } : {}),
+            ...(source.sheetName ? { sheetName: context.privacy.mask(source.sheetName, { source: 'document', documentClassification: item.privacyClassification }) } : {}),
+            ...(source.matchedCell ? { matchedCell: context.privacy.mask(source.matchedCell, { source: 'document', documentClassification: item.privacyClassification }) } : {}),
+          }
+        : source,
+    ) ?? [],
     ...(item.type === 'document'
       ? {
           source: {
@@ -136,12 +142,18 @@ const workspacePrompt: PromptStrategy = (context) => {
                 source: 'document',
                 documentClassification: item.privacyClassification,
               }),
-              ...(item.citation.location ? { location: context.privacy.mask(item.citation.location) } : {}),
+              ...(item.citation.location ? { location: context.privacy.mask(item.citation.location, {
+                source: 'document', documentClassification: item.privacyClassification,
+              }) } : {}),
               ...(item.citation.headingPath
-                ? { headingPath: item.citation.headingPath.map((value) => context.privacy.mask(value)) }
+                ? { headingPath: item.citation.headingPath.map((value) => context.privacy.mask(value, {
+                    source: 'document', documentClassification: item.privacyClassification,
+                  })) }
                 : {}),
               ...(item.citation.sheetName
-                ? { sheetName: context.privacy.mask(item.citation.sheetName) }
+                ? { sheetName: context.privacy.mask(item.citation.sheetName, {
+                    source: 'document', documentClassification: item.privacyClassification,
+                  }) }
                 : {}),
             },
           },

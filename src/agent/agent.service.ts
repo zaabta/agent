@@ -20,6 +20,7 @@ import type { PendingToolCall } from './graph/langgraph-orchestrator.js';
 import type { CachedToolEvidence } from './tools/tool-registry.js';
 import type { Prisma } from '@prisma/client';
 import { loadPrivacyPolicyConfig } from '../privacy/privacy-policies.js';
+import { APP_DOCUMENT_STATUS, APP_DOCUMENT_VERSION_STATUS } from '../documents/documents.constants.js';
 
 export interface VerifiedSource {
   citationId: string;
@@ -42,6 +43,7 @@ export interface VerifiedSource {
   filename: string;
   sourceRef: string;
   chunkIndex: number;
+  privacyClassification?: import('../privacy/privacy-policies.js').PrivacyClassification;
 }
 
 export interface AgentStreamResult {
@@ -52,6 +54,7 @@ export interface AgentStreamResult {
     evidenceIds: string[];
     citationIds: string[];
     sources: VerifiedSource[];
+    privacySources?: Array<{ type: 'document' | 'registered-tool' | 'structured'; sourceId: string; documentVersionId?: string; version?: number; classification: string }>;
   }>;
   toolsCalled: string[];
   conversationId: string;
@@ -63,7 +66,7 @@ export interface AgentStreamResult {
 }
 
 type EventWriter = (event: string, data: Record<string, unknown>) => Promise<void>;
-type AgentMessage = { role: 'user'; content: string } | { role: 'assistant'; content: string };
+type AgentMessage = { role: 'user'; content: string } | { role: 'assistant'; content: string; privacySources?: Array<{ type: 'document' | 'registered-tool' | 'structured'; sourceId: string; documentVersionId?: string; version?: number; classification: string }> };
 
 @Injectable()
 export class AgentService implements OnModuleDestroy {
@@ -353,26 +356,25 @@ export class AgentService implements OnModuleDestroy {
       }
       this.activeRuns.finish(run.runId, 'failed');
       const failure = safeAgentFailure(error);
+      const failureCode = failure?.code ?? 'INTERNAL_ERROR';
       console.error(JSON.stringify({
         event: 'agent_stream_service_failure',
         requestId: failure?.requestId ?? run.runId,
         runId: run.runId,
-        failureCode: failure?.code ?? (error instanceof Error ? error.name : 'UNKNOWN_ERROR'),
+        failureCode,
         classified: Boolean(failure),
         durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
       }));
-      if (failure && !failure.requestId)
-        throw new AgentRequestFailure(failure.code, {
-          requestId: run.runId,
-          retryable: failure.retryable,
-          retryAfterMs: failure.retryAfterMs,
-          telemetry: ['INVALID_MODEL_OUTPUT', 'OUTPUT_TRUNCATED', 'TOOL_EXECUTION_FAILED', 'PRIVACY_BLOCKED', 'MASKING_FAILED', 'INVALID_PRIVACY_REFERENCE', 'EVIDENCE_VALIDATION_FAILED'].includes(
-            failure.code,
-          )
+      throw new AgentRequestFailure(failureCode, {
+        requestId: failure?.requestId ?? run.runId,
+        retryable: failure?.retryable ?? false,
+        retryAfterMs: failure?.retryAfterMs,
+        telemetry: failure?.telemetry ?? (
+          ['INVALID_MODEL_OUTPUT', 'OUTPUT_TRUNCATED', 'TOOL_EXECUTION_FAILED', 'PRIVACY_BLOCKED', 'MASKING_FAILED', 'INVALID_PRIVACY_REFERENCE', 'EVIDENCE_VALIDATION_FAILED', 'INTERNAL_ERROR'].includes(failureCode)
             ? undefined
-            : { providerErrors: 1, totalMs: Math.round(performance.now() - startedAt) },
-        });
-      throw error;
+            : { providerErrors: 1, totalMs: Math.round(performance.now() - startedAt) }
+        ),
+      });
     }
   }
 
@@ -398,9 +400,9 @@ export class AgentService implements OnModuleDestroy {
         pendingToolCall: turn.pendingToolCall,
         toolEvidence: turn.toolEvidence,
         previousContext: {
-          summary: turn.conversationSummary ?? '',
-          entities: turn.contextEntities ?? [],
-          sources: (turn.evidenceRefs ?? []).map(({ documentId, filename, sourceRef }) => ({ documentId, filename, sourceRef })),
+          summary: '',
+          entities: [],
+          sources: (turn.evidenceRefs ?? []).map(({ documentId, filename, sourceRef, documentVersionId, privacyClassification }) => ({ documentId, filename, sourceRef, documentVersionId, privacyClassification })),
         },
         signal: AbortSignal.timeout(config.agentTimeoutMs),
       });
@@ -447,15 +449,13 @@ export class AgentService implements OnModuleDestroy {
       await this.finishAssistantTurn(turn.conversationId, turn.assistantMessageId, 'failed').catch(
         () => undefined,
       );
-      const failure = safeAgentFailure(error);
-      if (failure)
-        throw new AgentRequestFailure(failure.code, {
-          requestId: turn.assistantMessageId,
-          retryable: failure.retryable,
-          retryAfterMs: failure.retryAfterMs,
-          telemetry: failure.telemetry,
-        });
-      throw error;
+      const failure = safeAgentFailure(error) ?? { code: 'INTERNAL_ERROR' as const, retryable: false };
+      throw new AgentRequestFailure(failure.code, {
+        requestId: turn.assistantMessageId,
+        retryable: failure.retryable,
+        retryAfterMs: failure.retryAfterMs,
+        telemetry: failure.telemetry,
+      });
     }
   }
 
@@ -500,9 +500,9 @@ export class AgentService implements OnModuleDestroy {
         pendingToolCall: turn.pendingToolCall,
         toolEvidence: turn.toolEvidence,
         previousContext: {
-          summary: turn.conversationSummary ?? '',
-          entities: turn.contextEntities ?? [],
-          sources: (turn.evidenceRefs ?? []).map(({ documentId, filename, sourceRef }) => ({ documentId, filename, sourceRef })),
+          summary: '',
+          entities: [],
+          sources: (turn.evidenceRefs ?? []).map(({ documentId, filename, sourceRef, documentVersionId, privacyClassification }) => ({ documentId, filename, sourceRef, documentVersionId, privacyClassification })),
         },
         signal: abortSignal,
       });
@@ -556,13 +556,14 @@ export class AgentService implements OnModuleDestroy {
       return result;
     } catch (error) {
       const failure = safeAgentFailure(error);
+      const failureCode = failure?.code ?? 'INTERNAL_ERROR';
       console.error(JSON.stringify({
         event: 'agent_stream_graph_failure',
         requestId: failure?.requestId ?? turn.assistantMessageId,
         runId,
         stage: currentStage,
         executionPath: 'shared_langgraph_invoke',
-        failureCode: failure?.code ?? (error instanceof Error ? error.name : 'UNKNOWN_ERROR'),
+        failureCode,
         classified: Boolean(failure),
         durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
       }));
@@ -575,14 +576,12 @@ export class AgentService implements OnModuleDestroy {
         turn.assistantMessageId,
         abortSignal.aborted ? 'interrupted' : 'failed',
       ).catch(() => undefined);
-      if (failure)
-        throw new AgentRequestFailure(failure.code, {
-          requestId: turn.assistantMessageId,
-          retryable: failure.retryable,
-          retryAfterMs: failure.retryAfterMs,
-          telemetry: failure.telemetry,
-        });
-      throw error;
+      throw new AgentRequestFailure(failureCode, {
+        requestId: turn.assistantMessageId,
+        retryable: failure?.retryable ?? false,
+        retryAfterMs: failure?.retryAfterMs,
+        telemetry: failure?.telemetry,
+      });
     }
   }
 
@@ -616,6 +615,7 @@ export class AgentService implements OnModuleDestroy {
       filename: string;
       sourceRef: string;
       documentVersionId?: string;
+      privacyClassification?: string;
     }>;
     contextEntities: string[];
     conversationSummary: string;
@@ -653,7 +653,7 @@ export class AgentService implements OnModuleDestroy {
       // so reversing the bounded page restores the actual dialogue order.
       orderBy: [{ createdAt: 'desc' }, { role: 'asc' }, { id: 'desc' }],
       take: config.conversationHistoryMessages,
-      select: { role: true, content: true, structuredSelection: true },
+      select: { role: true, content: true, structuredSelection: true, evidenceReferences: true },
     });
     const [, assistantMessage] = await this.prisma.$transaction([
       this.prisma.message.create({
@@ -670,21 +670,58 @@ export class AgentService implements OnModuleDestroy {
       }),
       this.prisma.conversation.update({ where: { id: conversation.id }, data: { updatedAt: new Date() } }),
     ]);
+    const storedProvenance = history.flatMap((item) => item.role === 'assistant' && Array.isArray(item.evidenceReferences)
+      ? item.evidenceReferences.flatMap((ref: any) => Array.isArray(ref?.privacySources) ? ref.privacySources : [])
+      : []);
+    const parsedRefs = conversationEvidenceReferencesSchema.safeParse(context?.evidenceRefs);
+    const contextRefs = parsedRefs.success ? parsedRefs.data : [];
+    const documentIds = [...new Set([
+      ...storedProvenance.filter((source: any) => source?.type === 'document' && typeof source.sourceId === 'string').map((source: any) => source.sourceId),
+      ...contextRefs.map((source) => source.documentId),
+    ])];
+    const activeDocuments = documentIds.length ? await this.prisma.appDocument.findMany({
+      where: { id: { in: documentIds }, tenantId: principal.tenantId, status: APP_DOCUMENT_STATUS.READY, deleteRequested: false },
+      select: { id: true, privacyClassification: true, activeVersionId: true },
+    }) : [];
+    const activeVersionIds = activeDocuments.flatMap((document) => document.activeVersionId ? [document.activeVersionId] : []);
+    const activeVersions = activeVersionIds.length ? await this.prisma.appDocumentVersion.findMany({
+      where: { id: { in: activeVersionIds }, tenantId: principal.tenantId, status: APP_DOCUMENT_VERSION_STATUS.READY },
+      select: { id: true, documentId: true },
+    }) : [];
+    const versionByDocument = new Map(activeVersions.map((version) => [version.documentId, version.id]));
+    const currentDocuments = new Map(activeDocuments.map((document) => [document.id, {
+      ...document,
+      authorizedVersionId: versionByDocument.get(document.id),
+    }]));
     const prompt = history
       .filter((item) => item.role !== 'assistant' || item.content.trim())
       .reverse()
-      .map((item) => ({
-        role: item.role === 'assistant' ? ('assistant' as const) : ('user' as const),
-        content: item.content.slice(0, config.conversationHistoryChars),
-      }));
+      .map((item) => {
+        if (item.role !== 'assistant') return { role: 'user' as const, content: item.content.slice(0, config.conversationHistoryChars) };
+        const refs = Array.isArray(item.evidenceReferences) ? item.evidenceReferences : [];
+        const privacySources = refs.flatMap((ref: any) => Array.isArray(ref?.privacySources) ? ref.privacySources : [])
+          .map((source: any) => {
+            if (source?.type !== 'document') return { ...source, authorized: source?.type === 'registered-tool' };
+            const current = currentDocuments.get(source.sourceId);
+            const authorized = Boolean(current && current.activeVersionId && current.activeVersionId === source.documentVersionId && current.authorizedVersionId === source.documentVersionId);
+            return { ...source, authorized, classification: authorized ? current?.privacyClassification ?? 'UNKNOWN' : 'UNKNOWN' };
+          });
+        return {
+          role: 'assistant' as const,
+          content: privacySources.length ? item.content.slice(0, config.conversationHistoryChars) : '[Prior answer withheld: source privacy provenance unavailable.]',
+          ...(privacySources.length ? { privacySources } : {}),
+        };
+      });
     prompt.push({ role: 'user', content: message });
     const storedSelection = context
       ? context.activeSelection
       : history.find((item) => item.role === 'assistant' && item.structuredSelection)?.structuredSelection;
     const previous = structuredSelectionSchema.safeParse(storedSelection);
     const contextEntities = conversationEntitiesSchema.safeParse(context?.entities);
-    const evidenceRefs = conversationEvidenceReferencesSchema.safeParse(context?.evidenceRefs);
-    const savedEvidenceRefs = evidenceRefs.success ? evidenceRefs.data : [];
+    const savedEvidenceRefs = contextRefs.filter((source) => {
+      const current = currentDocuments.get(source.documentId);
+      return Boolean(current && source.documentVersionId && current.activeVersionId === source.documentVersionId && current.authorizedVersionId === source.documentVersionId);
+    }).map((source) => ({ ...source, privacyClassification: currentDocuments.get(source.documentId)?.privacyClassification ?? 'UNKNOWN' }));
     return {
       conversationId: conversation.id,
       assistantMessageId: assistantMessage.id,

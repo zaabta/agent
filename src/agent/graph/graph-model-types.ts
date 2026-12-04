@@ -1,7 +1,11 @@
 import type { z } from 'zod';
 import type { LlmRole } from '../../llm-admin/llm-admin.types.js';
 
-export type GraphTurn = { role: 'user' | 'assistant'; content: string };
+export type GraphTurn = {
+  role: 'user' | 'assistant';
+  content: string;
+  privacySources?: Array<{ type: 'document' | 'registered-tool' | 'structured'; sourceId: string; documentVersionId?: string; version?: number; classification: string; authorized?: boolean }>;
+};
 export type GraphSource = {
   citationId: string;
   documentId: string;
@@ -23,6 +27,7 @@ export type GraphSource = {
   filename: string;
   sourceRef: string;
   chunkIndex: number;
+  privacyClassification?: import('../../privacy/privacy-policies.js').PrivacyClassification;
 };
 export type GraphProgress = (event: string, data: Record<string, unknown>) => Promise<void> | void;
 export type GraphUsage = {

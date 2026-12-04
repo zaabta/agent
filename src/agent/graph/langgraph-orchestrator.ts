@@ -54,6 +54,7 @@ export type GraphResult = {
     evidenceIds: string[];
     citationIds: string[];
     sources: GraphSource[];
+    privacySources?: Array<{ type: 'document' | 'registered-tool' | 'structured'; sourceId: string; documentVersionId?: string; version?: number; classification: string }>;
   }>;
   toolsCalled: string[];
   citationValidation: 'valid' | 'no-evidence' | 'fallback';
@@ -220,10 +221,8 @@ export function createLangGraphOrchestrator(deps: {
           new HumanMessage(
             JSON.stringify({
               request: state.message,
-              conversation: state.history.slice(-6).map((turn) => ({
-                role: turn.role,
-                content: turn.content.slice(-2000),
-              })),
+              conversation: privacy.protectConversationHistory(state.history.slice(-6), 'clarification', state.catalog)
+                .map((turn) => ({ ...turn, content: turn.content.slice(-2000) })),
               fields,
             }),
           ),
@@ -591,6 +590,7 @@ export function createLangGraphOrchestrator(deps: {
         evidenceIds,
         citationIds: [...new Set(sources.map((source) => source.citationId))],
         sources,
+        privacySources: evidenceIds.flatMap((id) => state.bindings.find((binding) => binding.evidenceId === id)?.privacySources ?? []),
       };
     });
     const sources = [

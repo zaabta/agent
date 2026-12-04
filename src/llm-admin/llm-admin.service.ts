@@ -14,6 +14,7 @@ import {
   PRIVACY_ERRORS,
   PRIVACY_POLICY_SETTING_KEY,
   PRIVACY_POLICY_TENANT_SETTING_KEY,
+  PRIVACY_DISCLOSURE_PURPOSES,
 } from '../privacy/privacy.constants.js';
 import { LLM_PROVIDER, LLM_ROLES } from './llm-admin.constants.js';
 import { LLM_PROVIDERS, PROVIDER_DESCRIPTORS, supportsOpenAITools, type ProviderDescriptor, type ProviderId } from './provider-registry.js';
@@ -352,11 +353,12 @@ export class LlmAdminService implements OnModuleInit {
     return {
       classifications: PRIVACY_CLASSIFICATIONS,
       actions: PRIVACY_ACTIONS,
+      purposes: PRIVACY_DISCLOSURE_PURPOSES,
       ...policy,
       providerTrust: {
         effectiveEndpoint: ollamaEndpoint,
         trusted,
-        externalProviders: ['openai', 'google', 'openrouter'],
+        externalProviders: CLOUD_PROVIDERS,
       },
     };
   }

@@ -119,6 +119,7 @@ export function PrivacyManagement() {
       ] as const)
     : [];
   const providers = config.data?.providerTrust.externalProviders ?? [];
+  const selectableDocuments = (docs.data ?? []).filter((doc) => !scopeId || doc.tenantId === scopeId);
   const sourceValues = [...new Set(policies.flatMap((policy) => (policy.source ? [policy.source] : [])))];
   const updateDraft = (field: keyof Draft, value: string | boolean | string[]) =>
     setDraft((current) => (current ? { ...current, [field]: value } : current));
@@ -130,6 +131,9 @@ export function PrivacyManagement() {
     for (const key of [
       'classification',
       'source',
+      'sourceId',
+      'provider',
+      'purpose',
       'documentClassification',
       'fieldPath',
       'providerTrust',
@@ -452,6 +456,28 @@ export function PrivacyManagement() {
               </select>
             </label>
             <label>
+              {t.sourceDocument}
+              <select value={draft.sourceId ?? ''} onChange={(e) => updateDraft('sourceId', e.target.value)}>
+                <option value="">—</option>
+                {selectableDocuments.map((doc) => <option key={doc.id} value={doc.id}>{doc.filename} ({doc.id})</option>)}
+              </select>
+            </label>
+            <label>
+              {t.disclosureProvider}
+              <select value={draft.provider ?? ''} onChange={(e) => updateDraft('provider', e.target.value)}>
+                <option value="">—</option>
+                {providers.map((provider) => <option key={provider}>{provider}</option>)}
+              </select>
+            </label>
+            <label>
+              {t.disclosurePurpose}
+              <select value={draft.purpose ?? ''} onChange={(e) => updateDraft('purpose', e.target.value)}>
+                <option value="">—</option>
+                {(config.data?.purposes ?? []).map((purpose) => <option key={purpose}>{purpose}</option>)}
+              </select>
+            </label>
+            <p className="privacy-form-wide">{t.unknownApprovalHelp}</p>
+            <label>
               {t.fieldPath}
               <input
                 value={draft.fieldPath ?? ''}
@@ -514,6 +540,9 @@ export function PrivacyManagement() {
                 <b>{policy.name}</b>
                 <small>
                   {policy.classification ?? '—'} · {policy.action} · {policy.source ?? t.allSources}
+                  {policy.sourceId ? ` · ${policy.sourceId}` : ''}
+                  {policy.provider ? ` · ${policy.provider}` : ''}
+                  {policy.purpose ? ` · ${policy.purpose}` : ''}
                 </small>
               </div>
               <span>{policy.enabled ? t.enabled : t.disabled}</span>

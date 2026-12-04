@@ -317,6 +317,9 @@ export const privacyPolicySchema = z.object({
   action: z.string(),
   classification: z.string().optional(),
   source: z.string().optional(),
+  sourceId: z.string().optional(),
+  provider: z.string().optional(),
+  purpose: z.enum(['router', 'planner', 'clarification', 'answer']).optional(),
   documentClassification: z.string().optional(),
   fieldPath: z.string().optional(),
   providerTrust: z.string().optional(),
@@ -326,6 +329,7 @@ export const privacyPolicySchema = z.object({
 export const privacyConfigurationSchema = z.object({
   classifications: z.array(z.string()),
   actions: z.array(z.string()),
+  purposes: z.array(z.string()),
   rules: z.array(privacyPolicySchema),
   sensitiveTerms: z.array(z.string()),
   providerTrust: z.object({

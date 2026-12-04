@@ -24,6 +24,7 @@ export const PRIVACY_ACTION_PRECEDENCE = {
 } as const;
 export const PRIVACY_PROVIDER_TRUST_CATEGORY = { LOCAL: 'LOCAL', EXTERNAL: 'EXTERNAL' } as const;
 export const PRIVACY_PROVIDER_TRUST = Object.values(PRIVACY_PROVIDER_TRUST_CATEGORY);
+export const PRIVACY_DISCLOSURE_PURPOSES = ['router', 'planner', 'clarification', 'answer'] as const;
 export const PRIVACY_ERRORS = {
   POLICY_INVALID: 'PRIVACY_POLICY_INVALID',
   POLICY_DUPLICATE_ID: 'PRIVACY_POLICY_DUPLICATE_ID',

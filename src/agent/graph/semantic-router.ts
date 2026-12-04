@@ -44,12 +44,12 @@ function relevantCatalog(catalog: ToolCatalogEntry[]) {
 
 export type RouterState = {
   message: string;
-  history: Array<{ role: 'user' | 'assistant'; content: string }>;
+  history: import('./graph-model-types.js').GraphTurn[];
   previousSelection?: StructuredSelection;
   previousContext?: {
     summary?: string;
     entities?: string[];
-    sources?: Array<{ documentId?: string; filename: string; sourceRef: string }>;
+    sources?: Array<{ documentId?: string; documentVersionId?: string; privacyClassification?: string; filename: string; sourceRef: string }>;
   };
   toolEvidence?: CachedToolEvidence[];
   principal: AuthPrincipal;
@@ -62,7 +62,8 @@ export type RouterState = {
 
 export function createSemanticRouter(deps: {
   catalog: (principal: AuthPrincipal) => Promise<ToolCatalogEntry[]>;
-  privacy: Pick<PrivacyGateway, 'protectEvidence' | 'setDestination' | 'allowValues' | 'invoke'> &
+  privacy: Pick<PrivacyGateway, 'mask' | 'protectEvidence' | 'setDestination' | 'allowValues' | 'invoke'> &
+    Partial<Pick<PrivacyGateway, 'protectConversationHistory' | 'protectConversationSources'>> &
     Partial<Pick<PrivacyGateway, 'setExecutionStage'>>;
   model?: RouterModel;
   onUsage?: (record: GraphUsage) => Promise<void> | void;
@@ -167,15 +168,13 @@ export function createSemanticRouter(deps: {
         ...availableToolEvidence.map((item) => item.toolId),
       ]);
       const prompt = await phase('context-preparation', () => {
-        const maskedHistory = boundedConversationContext(state.history, 8, 3000).map((turn) => ({
-          role: turn.role,
-          content: turn.content,
-        }));
+        const boundedHistory = boundedConversationContext(state.history, 8, 3000);
+        const maskedHistory = deps.privacy.protectConversationHistory?.(boundedHistory, 'router', catalog) ?? boundedHistory.map((turn) => ({ role: turn.role, content: deps.privacy.mask(turn.content, { classification: 'UNKNOWN', source: 'conversation' }) }));
         const context = JSON.stringify({
           activeSelection: state.previousSelection ?? null,
           previousSummary: state.previousContext?.summary ?? '',
           previousEntities: state.previousContext?.entities ?? [],
-          previousSources: state.previousContext?.sources ?? [],
+          previousSources: deps.privacy.protectConversationSources?.(state.previousContext?.sources ?? [], 'router') ?? [],
         });
         const availableTools = catalog.map(({ id, description }) => ({
           id,
